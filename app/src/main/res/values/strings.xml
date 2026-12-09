@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OMV</string>
+    <string name="title_servers">服务器设置</string>
+    <string name="title_edit_server">编辑服务器</string>
+    <string name="title_new_server">添加服务器</string>
+
+    <string name="server_name">名称（可选）</string>
+    <string name="server_url">服务器地址，例如 http://10.0.0.5</string>
+    <string name="trust_self_signed">信任此服务器的自签名 HTTPS 证书</string>
+    <string name="accounts">账户</string>
+    <string name="add_account">添加账户</string>
+    <string name="add_server">添加服务器</string>
+    <string name="username">用户名</string>
+    <string name="password">密码</string>
+    <string name="password_keep_hint">密码（留空则保持不变）</string>
+    <string name="save">保存</string>
+    <string name="cancel">取消</string>
+    <string name="delete">删除</string>
+    <string name="edit">编辑</string>
+    <string name="test_login">测试登录</string>
+    <string name="confirm_delete_server">确定删除服务器“%1$s”及其所有账户？</string>
+    <string name="confirm_delete_account">确定删除账户“%1$s”？</string>
+    <string name="no_servers">还没有服务器，点击右下角按钮添加。</string>
+    <string name="no_accounts">尚未添加账户</string>
+    <string name="err_url">请输入有效的地址（http:// 或 https://）</string>
+    <string name="err_need_account">请至少添加一个账户</string>
+    <string name="err_username">请输入用户名</string>
+    <string name="err_password">请输入密码</string>
+    <string name="testing">正在测试…</string>
+    <string name="test_ok">登录成功：%1$s</string>
+    <string name="test_fail">登录失败：%1$s</string>
+    <string name="current">当前</string>
+    <string name="set_current">设为当前</string>
+    <string name="accounts_count">%1$d 个账户</string>
+
+    <string name="logging_in">正在登录 %1$s …</string>
+    <string name="login_failed">无法登录 %1$s</string>
+    <string name="logged_out">已退出登录</string>
+    <string name="retry">重试</string>
+    <string name="login_again">重新登录</string>
+    <string name="switch_account">切换服务器 / 账户</string>
+    <string name="manage_servers">管理服务器</string>
+    <string name="switcher_title">服务器与账户</string>
+    <string name="page_load_error">无法连接服务器：%1$s</string>
+    <string name="decrypt_failed">无法解密已保存的密码，请在服务器设置中重新输入。</string>
+    <string name="press_back_again">再按一次返回键退出</string>
+</resources>

@@ -1,0 +1,672 @@
+package com.omvapp.android
+
+import android.annotation.SuppressLint
+import android.app.DownloadManager
+import android.content.ContentValues
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.net.Uri
+import android.net.http.SslError
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.SystemClock
+import android.provider.MediaStore
+import android.util.Base64
+import android.view.View
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.SslErrorHandler
+import android.webkit.URLUtil
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.graphics.ColorUtils
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updateLayoutParams
+import androidx.core.view.updatePadding
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import androidx.webkit.ScriptHandler
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.progressindicator.LinearProgressIndicator
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.UUID
+import java.util.concurrent.Executors
+import javax.net.ssl.HttpsURLConnection
+
+/**
+ * 主界面：全屏 WebView 显示 OMV 的 Workbench（移动端界面）。
+ *
+ * 登录流程：
+ *  1. 原生层用保存的（解密后的）账户密码调用 rpc.php Session.login；
+ *  2. 把返回的会话 Cookie 写入 WebView 的 CookieManager；
+ *  3. 注册 document-start 脚本，在 OMV 页面脚本运行前写入 sessionStorage 的 username/permissions；
+ *  4. 加载 OMV，页面直接进入仪表盘，不会出现登录页。
+ * 会话过期（OMV 跳回 #/login）时自动重复上述流程。
+ */
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var swipeRefresh: SwipeRefreshLayout
+    private lateinit var web: WebView
+    private lateinit var progress: LinearProgressIndicator
+    private lateinit var overlay: View
+    private lateinit var overlayText: TextView
+    private lateinit var overlayDetail: TextView
+    private lateinit var spinner: View
+    private lateinit var btnRetry: MaterialButton
+    private lateinit var btnSwitch: MaterialButton
+    private lateinit var statusScrim: View
+    private lateinit var root: View
+
+    private val repo by lazy { ServerRepository.get(this) }
+    private val io = Executors.newSingleThreadExecutor()
+    private val injectTemplate by lazy { assets.open("omv_inject.js").bufferedReader().use { it.readText() } }
+
+    private var server: Server? = null
+    private var account: Account? = null
+    /** 当前已加载的服务器/账户配置指纹，配置变化时重新登录。 */
+    private var loadedKey: String? = null
+    private var loginGen = 0
+    private var loggingIn = false
+    private var userLoggedOut = false
+    private var waitingFirstPage = false
+    private val reloginTimes = ArrayDeque<Long>()
+    private var setupLaunched = false
+    @Volatile private var canPullToRefresh = true
+    @Volatile private var cachedMainUrl: String? = null
+    @Volatile private var cachedMainBytes: ByteArray? = null
+    @Volatile private var webUserAgent: String = ""
+    private val stopRefreshFallback = Runnable {
+        if (!isDestroyed) swipeRefresh.isRefreshing = false
+    }
+
+    private var scriptHandler: ScriptHandler? = null
+    private var currentScript: String? = null
+    private var messageOrigin: String? = null
+    private var legacyBridgeAdded = false
+
+    private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private val fileChooser = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        fileCallback?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(res.resultCode, res.data))
+        fileCallback = null
+    }
+
+    private var lastBackPress = 0L
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+
+        root = findViewById(R.id.root)
+        swipeRefresh = findViewById(R.id.swipeRefresh)
+        web = findViewById(R.id.web)
+        progress = findViewById(R.id.progress)
+        overlay = findViewById(R.id.overlay)
+        overlayText = findViewById(R.id.overlayText)
+        overlayDetail = findViewById(R.id.overlayDetail)
+        spinner = findViewById(R.id.spinner)
+        btnRetry = findViewById(R.id.btnRetry)
+        btnSwitch = findViewById(R.id.btnSwitch)
+        statusScrim = findViewById(R.id.statusScrim)
+
+        val content = findViewById<View>(R.id.content)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime()
+            )
+            content.updatePadding(left = bars.left, top = bars.top, right = bars.right, bottom = bars.bottom)
+            statusScrim.updateLayoutParams { height = bars.top }
+            WindowInsetsCompat.CONSUMED
+        }
+
+        btnSwitch.setOnClickListener { showSwitcher() }
+        swipeRefresh.setColorSchemeResources(R.color.omv_blue)
+        swipeRefresh.setOnChildScrollUpCallback { _, _ -> !canPullToRefresh }
+        swipeRefresh.setOnRefreshListener {
+            swipeRefresh.removeCallbacks(stopRefreshFallback)
+            swipeRefresh.postDelayed(stopRefreshFallback, 12_000)
+            web.reload()
+        }
+        setupWebView()
+        webUserAgent = web.settings.userAgentString
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (overlay.visibility != View.VISIBLE && web.canGoBack()) {
+                    web.goBack()
+                    return
+                }
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastBackPress < 2000) {
+                    finish()
+                } else {
+                    lastBackPress = now
+                    Toast.makeText(this@MainActivity, R.string.press_back_again, Toast.LENGTH_SHORT).show()
+                }
+            }
+        })
+    }
+
+    override fun onResume() {
+        super.onResume()
+        web.onResume()
+        syncSelection()
+    }
+
+    /** 根据当前选中的服务器/账户决定是否需要（重新）登录。 */
+    private fun syncSelection() {
+        val cur = repo.current()
+        if (cur == null) {
+            // 尚未配置服务器：进入服务器设置；若用户未添加就返回，则退出
+            if (setupLaunched) {
+                finish()
+            } else {
+                setupLaunched = true
+                startActivity(Intent(this, ServerListActivity::class.java).putExtra(ServerListActivity.EXTRA_FIRST_RUN, true))
+            }
+            return
+        }
+        setupLaunched = false
+        val (s, a) = cur
+        val key = listOf(s.id, s.url, s.trustSelfSigned, a.id, a.username, a.encPassword).joinToString("|")
+        if (key != loadedKey) {
+            loadedKey = key
+            server = s
+            account = a
+            userLoggedOut = false
+            reloginTimes.clear()
+            login()
+        } else {
+            // 名称等显示信息可能已修改
+            server = s
+            account = a
+        }
+    }
+
+    override fun onPause() {
+        web.onPause()
+        CookieManager.getInstance().flush()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        io.shutdownNow()
+        web.destroy()
+        super.onDestroy()
+    }
+
+    // ------------------------------------------------------------------ WebView
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun setupWebView() {
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
+        web.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            loadWithOverviewMode = true
+            useWideViewPort = true
+            setSupportZoom(false)
+            builtInZoomControls = false
+            displayZoomControls = false
+            mediaPlaybackRequiresUserGesture = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            cacheMode = WebSettings.LOAD_DEFAULT
+            javaScriptCanOpenWindowsAutomatically = false
+            setSupportMultipleWindows(false)
+        }
+        web.overScrollMode = View.OVER_SCROLL_NEVER
+
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                val url = request.url
+                val s = server ?: return null
+                if ((url.scheme == "http" || url.scheme == "https") && originOf(url) == s.origin) {
+                    val path = url.path ?: ""
+                    if (Regex(""".*/main(\.[a-f0-9]+)?\.js$""").matches(path)) {
+                        return loadPatchedMainJs(url.toString(), s)
+                    }
+                }
+                return null
+            }
+
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val url = request.url
+                val s = server ?: return false
+                if (url.scheme == "http" || url.scheme == "https") {
+                    if (originOf(url) == s.origin) return false
+                }
+                // 外部链接交给系统浏览器/其它应用
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, url))
+                } catch (_: Exception) {
+                }
+                return true
+            }
+
+            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                // 不支持 document-start 脚本的旧 WebView 的退路
+                if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    val s = server
+                    val script = currentScript
+                    if (s != null && script != null && url != null && originOf(Uri.parse(url)) == s.origin) {
+                        view.evaluateJavascript(script, null)
+                    }
+                }
+            }
+
+            override fun onPageCommitVisible(view: WebView, url: String?) {
+                if (waitingFirstPage) {
+                    waitingFirstPage = false
+                    hideOverlay()
+                }
+            }
+
+            override fun onPageFinished(view: WebView, url: String?) {
+                if (waitingFirstPage) {
+                    waitingFirstPage = false
+                    hideOverlay()
+                }
+                if (swipeRefresh.isRefreshing) {
+                    swipeRefresh.removeCallbacks(stopRefreshFallback)
+                    swipeRefresh.isRefreshing = false
+                }
+                checkRoute(url)
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                checkRoute(url)
+            }
+
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (request.isForMainFrame) {
+                    waitingFirstPage = false
+                    if (swipeRefresh.isRefreshing) {
+                        swipeRefresh.removeCallbacks(stopRefreshFallback)
+                        swipeRefresh.isRefreshing = false
+                    }
+                    showError(
+                        getString(R.string.page_load_error, server?.displayName ?: ""),
+                        error.description?.toString()
+                    )
+                }
+            }
+
+            @SuppressLint("WebViewClientOnReceivedSslError")
+            override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+                val s = server
+                val host = Uri.parse(error.url).host
+                if (s != null && s.trustSelfSigned && host != null && host == s.host) {
+                    handler.proceed()
+                } else {
+                    handler.cancel()
+                    showError(getString(R.string.page_load_error, s?.displayName ?: ""), "SSL error (${error.primaryError})")
+                }
+            }
+        }
+
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                if (newProgress in 1..99) {
+                    progress.visibility = View.VISIBLE
+                    progress.setProgressCompat(newProgress, true)
+                } else {
+                    progress.visibility = View.GONE
+                }
+            }
+
+            override fun onShowFileChooser(
+                webView: WebView,
+                filePathCallback: ValueCallback<Array<Uri>>,
+                fileChooserParams: FileChooserParams
+            ): Boolean {
+                fileCallback?.onReceiveValue(null)
+                fileCallback = filePathCallback
+                return try {
+                    fileChooser.launch(fileChooserParams.createIntent())
+                    true
+                } catch (e: Exception) {
+                    fileCallback = null
+                    false
+                }
+            }
+        }
+
+        // 普通 http(s) 下载
+        web.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            if (!url.startsWith("http")) return@setDownloadListener
+            try {
+                val name = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                val req = DownloadManager.Request(Uri.parse(url))
+                    .addRequestHeader("Cookie", CookieManager.getInstance().getCookie(url) ?: "")
+                    .addRequestHeader("User-Agent", userAgent)
+                    .setMimeType(mimeType)
+                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+                (getSystemService(DOWNLOAD_SERVICE) as DownloadManager).enqueue(req)
+                Toast.makeText(this, name, Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Toast.makeText(this, e.localizedMessage, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun originOf(u: Uri): String {
+        val port = if (u.port != -1) ":${u.port}" else ""
+        return "${u.scheme}://${u.host}$port"
+    }
+
+    // ------------------------------------------------------------------ 登录
+
+    private fun login(target: String = "/#/dashboard") {
+        val s = server ?: return
+        val a = account ?: return
+        val ua = web.settings.userAgentString
+        loggingIn = true
+        val gen = ++loginGen
+        showLoading(getString(R.string.logging_in, s.displayName))
+        io.execute {
+            val result = try {
+                val pw = CryptoManager.decrypt(a.encPassword, a.id)
+                OmvAuth.login(s, a.username, pw, ua)
+            } catch (e: Exception) {
+                OmvAuth.Result.Failure(getString(R.string.decrypt_failed))
+            }
+            runOnUiThread {
+                if (gen != loginGen || isDestroyed) return@runOnUiThread
+                onLoginResult(s, a, result, target)
+            }
+        }
+    }
+
+    private fun onLoginResult(s: Server, a: Account, result: OmvAuth.Result, target: String) {
+        when (result) {
+            is OmvAuth.Result.Failure -> {
+                loggingIn = false
+                showError(getString(R.string.login_failed, s.displayName), result.message)
+            }
+            is OmvAuth.Result.Success -> {
+                applyCookies(s, result.cookies) {
+                    installSession(s, a, result)
+                    loggingIn = false
+                    waitingFirstPage = true
+                    // 加一个查询参数，确保即使是同一 origin 也会完整重新加载页面
+                    web.loadUrl(s.url.trimEnd('/') + "/?_=" + System.currentTimeMillis() + target)
+                }
+            }
+        }
+    }
+
+    private fun applyCookies(s: Server, cookies: List<String>, done: () -> Unit) {
+        val cm = CookieManager.getInstance()
+        val url = s.url.trimEnd('/') + "/"
+        if (cookies.isEmpty()) {
+            done(); return
+        }
+        var remaining = cookies.size
+        cookies.forEach { c ->
+            cm.setCookie(url, c) {
+                remaining--
+                if (remaining == 0) {
+                    cm.flush()
+                    done()
+                }
+            }
+        }
+    }
+
+    /** 生成本次会话的注入脚本，并注册为 document-start 脚本（仅限当前服务器 origin）。 */
+    private fun installSession(s: Server, a: Account, r: OmvAuth.Result.Success) {
+        val cfg = JSONObject().apply {
+            put("username", r.username)
+            put("permissions", r.permissionsJson)
+            put("token", UUID.randomUUID().toString())
+            put("menuTitle", getString(R.string.switch_account))
+            put("menuSubtitle", "${a.username} @ ${s.displayName}")
+        }
+        val script = injectTemplate.replace("__OMVAPP_CONFIG__", cfg.toString())
+        currentScript = script
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            scriptHandler?.remove()
+            scriptHandler = WebViewCompat.addDocumentStartJavaScript(web, script, setOf(s.origin))
+        }
+        setupMessageChannel(s.origin)
+    }
+
+    @SuppressLint("JavascriptInterface", "AddJavascriptInterface")
+    private fun setupMessageChannel(origin: String) {
+        if (messageOrigin == origin) return
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            if (messageOrigin != null) WebViewCompat.removeWebMessageListener(web, "OmvApp")
+            WebViewCompat.addWebMessageListener(web, "OmvApp", setOf(origin)) { _, message, _, isMainFrame, _ ->
+                if (isMainFrame) onBridgeMessage(message.data ?: "")
+            }
+        } else if (!legacyBridgeAdded) {
+            legacyBridgeAdded = true
+            web.addJavascriptInterface(LegacyBridge(), "OmvApp")
+        }
+        messageOrigin = origin
+    }
+
+    /** 旧版 WebView 的退路：只接受来自当前服务器页面的消息。 */
+    private inner class LegacyBridge {
+        @JavascriptInterface
+        fun postMessage(msg: String) {
+            runOnUiThread {
+                val u = web.url ?: return@runOnUiThread
+                if (originOf(Uri.parse(u)) == server?.origin) onBridgeMessage(msg)
+            }
+        }
+    }
+
+    private fun onBridgeMessage(msg: String) {
+        when {
+            msg == "openSwitcher" -> showSwitcher()
+            msg == "logout:user" -> userLoggedOut = true
+            msg == "logout:auto" -> userLoggedOut = false
+            msg == "ptr:1" -> canPullToRefresh = true
+            msg == "ptr:0" -> canPullToRefresh = false
+            msg.startsWith("theme:") -> applyTheme(msg.removePrefix("theme:"))
+            msg.startsWith("download:") -> saveDownload(msg.removePrefix("download:"))
+            msg.startsWith("downloadError:") ->
+                Toast.makeText(this, msg.removePrefix("downloadError:"), Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /**
+     * 对 OMV 前端的 main.*.js 做最小补丁，仅分离侧边栏父级菜单的点击行为：
+     *  - 点右侧 > 箭头：仅展开/收起子菜单，不导航、不收起侧边栏；
+     *  - 点左侧文字：仅导航至对应主页面并收起侧边栏，不自动展开子菜单。
+     * 若未匹配（例如未来版本结构变化），原样返回脚本内容，不影响正常使用。
+     */
+    private fun loadPatchedMainJs(urlStr: String, s: Server): WebResourceResponse? {
+        return try {
+            val bytes = if (cachedMainUrl == urlStr && cachedMainBytes != null) {
+                cachedMainBytes!!
+            } else {
+                val conn = URL(urlStr).openConnection() as HttpURLConnection
+                if (conn is HttpsURLConnection && s.trustSelfSigned) {
+                    conn.sslSocketFactory = OmvAuth.trustAllFactory
+                    conn.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
+                }
+                conn.connectTimeout = 10_000
+                conn.readTimeout = 20_000
+                if (webUserAgent.isNotBlank()) conn.setRequestProperty("User-Agent", webUserAgent)
+                CookieManager.getInstance().getCookie(urlStr)?.let { conn.setRequestProperty("Cookie", it) }
+                val raw = conn.inputStream.use { it.readBytes() }.toString(Charsets.UTF_8)
+                conn.disconnect()
+
+                var patched = raw.replace(
+                    Regex("""onClick\((\w+)\)\{\1\.children&&\1\.children\.length>0&&\(\1\.expanded=!\1\.expanded\),\1\.url&&this\.router\.navigate\(\[\1\.url\]\)\}"""),
+                    """onClick($1){window.__omvClickArrow?$1.children&&$1.children.length>0&&($1.expanded=!$1.expanded):$1.url&&this.router.navigate([$1.url])}"""
+                )
+                patched = patched.replace(
+                    "this.item.active=!1,this.item.expanded=this.matchesUrl(",
+                    "this.item.active=!1,this.item.expanded=window.__omvClickText?!1:this.matchesUrl("
+                )
+                patched.toByteArray(Charsets.UTF_8).also {
+                    cachedMainUrl = urlStr
+                    cachedMainBytes = it
+                }
+            }
+            WebResourceResponse("application/javascript", "utf-8", ByteArrayInputStream(bytes))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** OMV 跳到登录页时：会话过期则自动重新登录；用户主动退出则显示提示。 */
+    private fun checkRoute(url: String?) {
+        if (url == null || loggingIn) return
+        val s = server ?: return
+        val u = Uri.parse(url)
+        if (originOf(u) != s.origin) return
+        val frag = u.fragment ?: return
+        if (!frag.startsWith("/login")) return
+
+        if (userLoggedOut) {
+            showLoggedOut()
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        while (reloginTimes.isNotEmpty() && now - reloginTimes.first() > 60_000) reloginTimes.removeFirst()
+        if (reloginTimes.size >= 3) {
+            showError(getString(R.string.login_failed, s.displayName), null)
+            return
+        }
+        reloginTimes.addLast(now)
+        login()
+    }
+
+    // ------------------------------------------------------------------ 界面状态
+
+    private fun showLoading(text: String) {
+        swipeRefresh.isEnabled = false
+        swipeRefresh.isRefreshing = false
+        overlay.visibility = View.VISIBLE
+        spinner.visibility = View.VISIBLE
+        overlayText.text = text
+        overlayDetail.visibility = View.GONE
+        btnRetry.visibility = View.GONE
+        btnSwitch.visibility = View.GONE
+    }
+
+    private fun showError(text: String, detail: String?) {
+        swipeRefresh.isEnabled = false
+        swipeRefresh.isRefreshing = false
+        overlay.visibility = View.VISIBLE
+        spinner.visibility = View.GONE
+        overlayText.text = text
+        overlayDetail.text = detail ?: ""
+        overlayDetail.visibility = if (detail.isNullOrBlank()) View.GONE else View.VISIBLE
+        btnRetry.text = getString(R.string.retry)
+        btnRetry.setOnClickListener { reloginTimes.clear(); login() }
+        btnRetry.visibility = View.VISIBLE
+        btnSwitch.visibility = View.VISIBLE
+    }
+
+    private fun showLoggedOut() {
+        swipeRefresh.isEnabled = false
+        swipeRefresh.isRefreshing = false
+        overlay.visibility = View.VISIBLE
+        spinner.visibility = View.GONE
+        overlayText.text = getString(R.string.logged_out)
+        overlayDetail.text = account?.let { a -> "${a.username} @ ${server?.displayName}" } ?: ""
+        overlayDetail.visibility = View.VISIBLE
+        btnRetry.text = getString(R.string.login_again)
+        btnRetry.setOnClickListener {
+            userLoggedOut = false
+            reloginTimes.clear()
+            login()
+        }
+        btnRetry.visibility = View.VISIBLE
+        btnSwitch.visibility = View.VISIBLE
+    }
+
+    private fun hideOverlay() {
+        overlay.visibility = View.GONE
+        swipeRefresh.isEnabled = true
+    }
+
+    private fun showSwitcher() {
+        AccountSwitcher.show(this, repo) { s, a ->
+            repo.setCurrent(s.id, a.id)
+            loadedKey = null
+            syncSelection()
+        }
+    }
+
+    /** 根据 OMV 页面的配色同步状态栏/导航栏区域颜色。格式："rgb(..)|rgb(..)" */
+    private fun applyTheme(spec: String) {
+        val parts = spec.split("|")
+        val top = parseCssColor(parts.getOrNull(0)) ?: return
+        val body = parseCssColor(parts.getOrNull(1)) ?: top
+        statusScrim.setBackgroundColor(top)
+        root.setBackgroundColor(body)
+        val ctl = WindowCompat.getInsetsController(window, window.decorView)
+        ctl.isAppearanceLightStatusBars = ColorUtils.calculateLuminance(top) > 0.5
+        ctl.isAppearanceLightNavigationBars = ColorUtils.calculateLuminance(body) > 0.5
+    }
+
+    private fun parseCssColor(s: String?): Int? {
+        if (s == null) return null
+        val m = Regex("""rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)""").find(s) ?: return null
+        val (r, g, b) = m.destructured
+        return Color.rgb(r.toFloat().toInt(), g.toFloat().toInt(), b.toFloat().toInt())
+    }
+
+    // ------------------------------------------------------------------ blob 下载
+
+    private fun saveDownload(json: String) {
+        io.execute {
+            val msg = try {
+                val o = JSONObject(json)
+                val name = o.optString("name", "download").replace(Regex("""[\\/:*?"<>|]"""), "_").ifBlank { "download" }
+                val mime = o.optString("mime", "application/octet-stream")
+                val dataUrl = o.getString("data")
+                val bytes = Base64.decode(dataUrl.substringAfter(","), Base64.DEFAULT)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, name)
+                        put(MediaStore.Downloads.MIME_TYPE, mime)
+                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/OMV")
+                    }
+                    val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                        ?: throw IllegalStateException("MediaStore insert failed")
+                    contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    "${Environment.DIRECTORY_DOWNLOADS}/OMV/$name"
+                } else {
+                    val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
+                    val f = File(dir, name)
+                    f.writeBytes(bytes)
+                    f.absolutePath
+                }
+            } catch (e: Exception) {
+                e.localizedMessage ?: e.javaClass.simpleName
+            }
+            runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
+        }
+    }
+}
