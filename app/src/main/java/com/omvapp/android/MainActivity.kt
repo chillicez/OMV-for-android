@@ -90,6 +90,7 @@ class MainActivity : AppCompatActivity() {
     private var loggingIn = false
     private var userLoggedOut = false
     private var waitingFirstPage = false
+    private var lastValidFragment: String? = null
     private val reloginTimes = ArrayDeque<Long>()
     private var setupLaunched = false
     @Volatile private var canPullToRefresh = true
@@ -146,7 +147,16 @@ class MainActivity : AppCompatActivity() {
         swipeRefresh.setOnRefreshListener {
             swipeRefresh.removeCallbacks(stopRefreshFallback)
             swipeRefresh.postDelayed(stopRefreshFallback, 12_000)
-            web.reload()
+            val s = server
+            val frag = web.url?.let { Uri.parse(it).fragment }
+            if (s != null && frag != null && (frag.startsWith("/503") || frag.startsWith("/404"))) {
+                userLoggedOut = false
+                reloginTimes.clear()
+                val target = "/#" + (lastValidFragment ?: "/dashboard")
+                web.loadUrl(s.url.trimEnd('/') + "/?_=" + System.currentTimeMillis() + target)
+            } else {
+                web.reload()
+            }
         }
         setupWebView()
         webUserAgent = web.settings.userAgentString
@@ -195,6 +205,7 @@ class MainActivity : AppCompatActivity() {
             server = s
             account = a
             userLoggedOut = false
+            lastValidFragment = null
             reloginTimes.clear()
             login()
         } else {
@@ -537,13 +548,25 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** OMV 跳到登录页时：会话过期则自动重新登录；用户主动退出则显示提示。 */
+    /** 记录最近一次正常页面路由；OMV 跳到登录页时：会话过期则自动重新登录，用户主动退出则显示提示。 */
     private fun checkRoute(url: String?) {
         if (url == null || loggingIn) return
         val s = server ?: return
         val u = Uri.parse(url)
         if (originOf(u) != s.origin) return
         val frag = u.fragment ?: return
+
+        val isSpecialRoute = frag.startsWith("/login") ||
+            frag.startsWith("/503") ||
+            frag.startsWith("/404") ||
+            frag.startsWith("/guruMeditation") ||
+            frag.startsWith("/reload") ||
+            frag.startsWith("/standby") ||
+            frag.startsWith("/shutdown")
+        if (frag.isNotBlank() && !isSpecialRoute) {
+            lastValidFragment = frag
+        }
+
         if (!frag.startsWith("/login")) return
 
         if (userLoggedOut) {
@@ -557,7 +580,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         reloginTimes.addLast(now)
-        login()
+        login(target = "/#" + (lastValidFragment ?: "/dashboard"))
     }
 
     // ------------------------------------------------------------------ 界面状态
