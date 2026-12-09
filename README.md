@@ -7,7 +7,7 @@
 ## 中文说明
 
 ### 项目简介
-这是一个面向 **OpenMediaVault 8 (OMV 8)** 的轻量级 Android 客户端。本质上它只是一个 **Mobile WebUI 的浏览器套壳（Wrapper）**，旨在解决手机浏览器每次打开都需要重新输入账号密码的问题，并在保留原版 WebUI 全部界面的基础上，针对移动端体验做了少量适配优化。
+这是一个**非官方的个人实验性项目（与 OpenMediaVault 官方没有任何关联）**，面向 **OpenMediaVault 8 (OMV 8)** 的轻量级 Android 客户端。本质上它只是一个 **Mobile WebUI 的浏览器套壳（Wrapper）**，旨在解决手机浏览器每次打开都需要重新输入账号密码的问题，并在保留原版 WebUI 全部界面的基础上，针对移动端体验做了少量适配优化。
 
 ### 主要特性
 1. **纯粹的 Mobile WebUI Wrapper**：完整呈现 OMV 原生移动端界面，无多余原生重构页面，保持与 WebUI 一致的操作习惯。
@@ -17,7 +17,7 @@
 3. **移动端交互优化**：
    - **修复通知侧边栏过宽问题**：原版 OMV Mobile WebUI 右侧通知栏在手机竖屏下几乎占满全屏，极难点击外部区域收起；本应用将其宽度限制为最大 `80vw`，确保至少留出屏幕左侧 1/5 的空白区域以便轻松点击关闭。
    - 优化了左侧导航栏弹出动画的流畅度，并分离了父级菜单“文字跳转页面”与“右侧箭头展开子菜单”的点击逻辑。
-   - 支持主页面顶部下拉刷新与原生加载动画。
+
 
 ### 免责声明与安全提示
 1. **个人实验作品**：本项目为纯个人 Vibe Coding 实验性作品，代码与功能仅供参考，不代表官方客户端。
@@ -35,7 +35,7 @@
 ## English
 
 ### Overview
-A lightweight Android client for **OpenMediaVault 8 (OMV 8)**. At its core, this app is simply a **Mobile WebUI wrapper** designed to eliminate the need to re-enter credentials every time you open OMV on a mobile browser, while adding a few targeted usability improvements for mobile screens.
+An **unofficial, personal experimental project (not affiliated with or endorsed by OpenMediaVault)** providing a lightweight Android client for **OpenMediaVault 8 (OMV 8)**. At its core, this app is simply a **Mobile WebUI wrapper** designed to eliminate the need to re-enter credentials every time you open OMV on a mobile browser, while adding a few targeted usability improvements for mobile screens.
 
 ### Features
 1. **Pure Mobile WebUI Wrapper**: Renders the original OMV mobile web interface as-is without reimplementing native management screens.
@@ -45,7 +45,6 @@ A lightweight Android client for **OpenMediaVault 8 (OMV 8)**. At its core, this
 3. **Mobile UX Fixes**:
    - **Fixed oversized notification drawer**: The stock OMV mobile notification bar is too wide on portrait phones, making it difficult to tap outside to dismiss. This wrapper caps its width at `80vw`, leaving at least 20% of the screen width on the left for easy dismissal.
    - Improved left drawer opening animation smoothness and separated parent menu text navigation from the right chevron submenu toggle.
-   - Added native pull-to-refresh on the main page with a loading indicator.
 
 ### Disclaimer & Security Notice
 1. **Experimental Project**: This is a personal vibe-coding experimental project provided for reference only, not an official OpenMediaVault client.
