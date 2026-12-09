@@ -12,17 +12,20 @@
 ### 主要特性
 1. **纯粹的 Mobile WebUI Wrapper**：完整呈现 OMV 原生移动端界面，无多余原生重构页面，保持与 WebUI 一致的操作习惯。
 2. **后台自动登录与多服务器 / 多账户切换**：
-   - 支持配置多台 OMV 服务器及每台服务器下的多个账户，本地密码通过 Android Keystore（AES-256-GCM）加密保存。
+   - 支持配置多台 OMV 服务器及每台服务器下的多个账户，密码结合 Android Keystore 与 AES-256-GCM 加密保存在本地。
    - 在左侧导航栏底部固定添加“服务器 / 账户”入口，可随时快速切换不同的 NAS 服务器或账户。
 3. **移动端交互优化**：
    - **修复通知侧边栏过宽问题**：原版 OMV Mobile WebUI 右侧通知栏在手机竖屏下几乎占满全屏，极难点击外部区域收起；本应用将其宽度限制为最大 `80vw`，确保至少留出屏幕左侧 1/5 的空白区域以便轻松点击关闭。
    - 优化了左侧导航栏弹出动画的流畅度，并分离了父级菜单“文字跳转页面”与“右侧箭头展开子菜单”的点击逻辑。
 
+### 构建与已知限制
+- **构建方式**：使用 Android Studio 打开项目并同步 Gradle 依赖即可编译安装（APK / Debug / Release）。
+- **测试范围说明**：目前重点验证了移动端 WebUI 展示、自动登录、多服务器/多账户切换及上述交互修复；文件下载、外部链接打开、长时间后台保活等场景尚未全面测试。
 
 ### 免责声明与安全提示
 1. **个人实验作品**：本项目为纯个人 Vibe Coding 实验性作品，代码与功能仅供参考，不代表官方客户端。
 2. **网络安全警告**：**尚未测试 HTTPS 连接（含自签名证书）的安全性与可靠性，请勿在公网环境下使用本应用**，仅建议在可信的局域网（LAN）或内网 VPN 环境中使用。
-3. **操作风险警告**：**强烈建议仅使用本应用查看服务器状态与系统监控信息。请勿通过本应用执行任何高风险或不可逆的实体操作**，包括但不限于：
+3. **操作风险警告**：**强烈建议仅使用本应用查看服务器状态与系统监控信息。请勿通过本应用执行任何高风险或不可逆的实体操作**（即便配置了自动登录，涉及变更的操作也建议在桌面端或终端确认后执行），包括但不限于：
    - 磁盘分区、格式化、挂载/卸载、RAID/ZFS 阵列变更等磁盘与存储操作；
    - 共享文件夹创建/删除、文件权限修改等文件管理操作；
    - 防火墙规则、网卡配置、DNS/路由等网络拓扑修改；
@@ -40,11 +43,15 @@ An **unofficial, personal experimental project (not affiliated with or endorsed 
 ### Features
 1. **Pure Mobile WebUI Wrapper**: Renders the original OMV mobile web interface as-is without reimplementing native management screens.
 2. **Auto-Login & Multi-Server / Multi-Account Switching**:
-   - Store multiple OMV servers and multiple user accounts per server, with passwords encrypted locally via Android Keystore (AES-256-GCM).
+   - Store multiple OMV servers and multiple user accounts per server, with passwords encrypted locally using AES-256-GCM backed by Android Keystore.
    - Adds a pinned **Server / Account** item at the bottom of the left navigation drawer for quick switching between NAS servers and accounts.
 3. **Mobile UX Fixes**:
    - **Fixed oversized notification drawer**: The stock OMV mobile notification bar is too wide on portrait phones, making it difficult to tap outside to dismiss. This wrapper caps its width at `80vw`, leaving at least 20% of the screen width on the left for easy dismissal.
    - Improved left drawer opening animation smoothness and separated parent menu text navigation from the right chevron submenu toggle.
+
+### Build & Known Limitations
+- **Build**: Open the project in Android Studio, sync Gradle, and build/install onto your Android device.
+- **Scope & Limitations**: Testing has focused on OMV 8 mobile WebUI rendering, auto-login, multi-server/account switching, and the UI fixes above. Edge cases such as file downloads, external links, HTTPS/self-signed certificates, and long-term background behavior have not been thoroughly tested.
 
 ### Disclaimer & Security Notice
 1. **Experimental Project**: This is a personal vibe-coding experimental project provided for reference only, not an official OpenMediaVault client.
