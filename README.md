@@ -23,7 +23,7 @@
 - **测试范围说明**：目前重点验证了移动端 WebUI 展示、自动登录、多服务器/多账户切换及上述交互修复；文件下载、外部链接打开、长时间后台保活等场景尚未全面测试。
 
 ### 免责声明与安全提示
-1. **个人实验作品**：本项目为纯个人 Vibe Coding 实验性作品，代码与功能仅供参考，不代表官方客户端。
+1. **纯粹个人自用**：本项目为作者个人日常管理自家 OMV 8 NAS 的实验性工具，也不提供技术支持或功能承诺（代码与功能仅供参考，不代表官方客户端）。
 2. **网络安全警告**：**尚未测试 HTTPS 连接（含自签名证书）的安全性与可靠性，请勿在公网环境下使用本应用**，仅建议在可信的局域网（LAN）或内网 VPN 环境中使用。
 3. **操作风险警告**：**强烈建议仅使用本应用查看服务器状态与系统监控信息。请勿通过本应用执行任何高风险或不可逆的实体操作**（即便配置了自动登录，涉及变更的操作也建议在桌面端或终端确认后执行），包括但不限于：
    - 磁盘分区、格式化、挂载/卸载、RAID/ZFS 阵列变更等磁盘与存储操作；
@@ -54,7 +54,7 @@ An **unofficial, personal experimental project (not affiliated with or endorsed 
 - **Scope & Limitations**: Testing has focused on OMV 8 mobile WebUI rendering, auto-login, multi-server/account switching, and the UI fixes above. Edge cases such as file downloads, external links, HTTPS/self-signed certificates, and long-term background behavior have not been thoroughly tested.
 
 ### Disclaimer & Security Notice
-1. **Experimental Project**: This is a personal vibe-coding experimental project provided for reference only, not an official OpenMediaVault client.
+1. **Personal Use Only**: This is an experimental tool built for the author's own daily management of a home OMV 8 NAS, provided without technical support or feature guarantees (for reference only, not an official OpenMediaVault client).
 2. **Network Security**: **The security and reliability of HTTPS connections (including self-signed certificates) have NOT been thoroughly tested. Do NOT use this app over the public internet.** It is intended strictly for trusted local area networks (LAN) or private VPNs.
 3. **Operational Risk**: **It is strongly recommended to use this app ONLY for viewing server status and monitoring information. Do NOT perform any high-risk or irreversible operations through this app**, including but not limited to:
    - Disk and storage operations (partitioning, formatting, mounting/unmounting, RAID/ZFS array changes);
