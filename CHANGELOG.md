@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## v0.3.1 (2026-12-10)
+- **服务器配置页面 UI 小幅度调整**
+- **Minor UI adjustments to the server configuration screen**
+
 ## v0.3 (2026-12-10)
 - **新增远程唤醒（Wake-on-LAN）功能**：
   - 在新增与编辑服务器页面提供可选的 **MAC 地址** 与 **子网掩码** 配置项（用于远程唤醒）；仅填写其中一项时保存会提醒信息不完整，两项均正确填写时激活该服务器的远程唤醒功能。

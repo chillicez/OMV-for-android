@@ -46,9 +46,9 @@
     <string name="decrypt_failed">无法解密已保存的密码，请在服务器设置中重新输入。</string>
     <string name="press_back_again">再按一次返回键退出</string>
 
-    <string name="wol_section_title">远程唤醒（可选，用于 Wake-on-LAN）</string>
-    <string name="wol_mac_hint">MAC 地址（用于远程唤醒，如 AA:BB:CC:DD:EE:FF）</string>
-    <string name="wol_subnet_hint">子网掩码（用于远程唤醒，如 255.255.255.0）</string>
+    <string name="wol_section_title">远程唤醒（可选）</string>
+    <string name="wol_mac_hint">MAC 地址（如 AA:BB:CC:DD:EE:FF）</string>
+    <string name="wol_subnet_hint">子网掩码（如 255.255.255.0）</string>
     <string name="err_wol_mac">MAC 地址格式不正确（例如 AA:BB:CC:DD:EE:FF）</string>
     <string name="err_wol_subnet">子网掩码格式不正确（例如 255.255.255.0）</string>
     <string name="wol_incomplete_title">远程唤醒信息不完整</string>
