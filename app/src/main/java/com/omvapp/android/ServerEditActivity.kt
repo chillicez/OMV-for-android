@@ -37,6 +37,10 @@ class ServerEditActivity : AppCompatActivity() {
     private lateinit var tilUrl: TextInputLayout
     private lateinit var etUrl: TextInputEditText
     private lateinit var swTrustSelfSigned: MaterialSwitch
+    private lateinit var tilWolMac: TextInputLayout
+    private lateinit var etWolMac: TextInputEditText
+    private lateinit var tilWolSubnet: TextInputLayout
+    private lateinit var etWolSubnet: TextInputEditText
     private lateinit var accountContainer: LinearLayout
     private lateinit var tvNoAccounts: TextView
 
@@ -56,6 +60,10 @@ class ServerEditActivity : AppCompatActivity() {
         tilUrl = findViewById(R.id.tilUrl)
         etUrl = findViewById(R.id.etUrl)
         swTrustSelfSigned = findViewById(R.id.swTrustSelfSigned)
+        tilWolMac = findViewById(R.id.tilWolMac)
+        etWolMac = findViewById(R.id.etWolMac)
+        tilWolSubnet = findViewById(R.id.tilWolSubnet)
+        etWolSubnet = findViewById(R.id.etWolSubnet)
         accountContainer = findViewById(R.id.accountContainer)
         tvNoAccounts = findViewById(R.id.tvNoAccounts)
 
@@ -71,6 +79,8 @@ class ServerEditActivity : AppCompatActivity() {
             etName.setText(existing.name)
             etUrl.setText(existing.url)
             swTrustSelfSigned.isChecked = existing.trustSelfSigned
+            etWolMac.setText(existing.wolMac)
+            etWolSubnet.setText(existing.wolSubnetMask)
             accounts.addAll(existing.accounts)
             btnDelete.visibility = View.VISIBLE
             btnDelete.setOnClickListener { confirmDeleteServer(existing) }
@@ -254,6 +264,9 @@ class ServerEditActivity : AppCompatActivity() {
 
     private fun save() {
         tilUrl.error = null
+        tilWolMac.error = null
+        tilWolSubnet.error = null
+
         val normalized = ServerRepository.normalizeUrl(etUrl.text?.toString().orEmpty())
         if (normalized == null) {
             tilUrl.error = getString(R.string.err_url)
@@ -264,15 +277,47 @@ class ServerEditActivity : AppCompatActivity() {
             showAccountDialog(null)
             return
         }
-        val server = Server(
-            id = serverId,
-            name = etName.text?.toString()?.trim().orEmpty(),
-            url = normalized,
-            trustSelfSigned = swTrustSelfSigned.isChecked,
-            accounts = accounts.toList(),
-        )
-        repo.saveServer(server)
-        finish()
+
+        val mac = etWolMac.text?.toString()?.trim().orEmpty()
+        val subnet = etWolSubnet.text?.toString()?.trim().orEmpty()
+        val hasMac = mac.isNotEmpty()
+        val hasSubnet = subnet.isNotEmpty()
+
+        if (hasMac && !WolSender.isValidMac(mac)) {
+            tilWolMac.error = getString(R.string.err_wol_mac)
+            return
+        }
+        if (hasSubnet && !WolSender.isValidSubnetMask(subnet)) {
+            tilWolSubnet.error = getString(R.string.err_wol_subnet)
+            return
+        }
+
+        val doSave = {
+            val server = Server(
+                id = serverId,
+                name = etName.text?.toString()?.trim().orEmpty(),
+                url = normalized,
+                trustSelfSigned = swTrustSelfSigned.isChecked,
+                accounts = accounts.toList(),
+                wolMac = mac,
+                wolSubnetMask = subnet,
+            )
+            repo.saveServer(server)
+            finish()
+        }
+
+        // 只配置了远程唤醒的其中一项时，提醒用户远程唤醒信息不完整，询问是否继续
+        if (hasMac xor hasSubnet) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.wol_incomplete_title)
+                .setMessage(R.string.wol_incomplete_msg)
+                .setPositiveButton(R.string.continue_save) { _, _ -> doSave() }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+            return
+        }
+
+        doSave()
     }
 
     private fun confirmDeleteServer(s: Server) {

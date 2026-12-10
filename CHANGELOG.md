@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## v0.3 (2026-12-10)
+- **新增远程唤醒（Wake-on-LAN）功能**：
+  - 在新增与编辑服务器页面提供可选的 **MAC 地址** 与 **子网掩码** 配置项（用于远程唤醒）；仅填写其中一项时保存会提醒信息不完整，两项均正确填写时激活该服务器的远程唤醒功能。
+  - 当出现无法登录页面且当前服务器已激活远程唤醒功能时，显示与“切换服务器 / 账户”同等尺寸的 **尝试远程唤醒** 按钮。
+  - 点击后根据服务器 IP 与子网掩码计算定向广播地址，连续发送 5 个魔术唤醒包（端口 `9`、`TTL=64`、间隔 `1ms`），发送完成后等待 20 秒自动重新尝试登录，并进入之前保存的页面 URL 或 `/#/dashboard` 主页。
+- **Added Wake-on-LAN (WoL) Support**:
+  - Added optional **MAC Address** and **Subnet Mask** fields to the Add/Edit Server screen (with an incomplete-configuration warning if only one field is filled; WoL is activated only when both are configured).
+  - Displays a **Try Wake-on-LAN** button (matching the size of the Switch Server / Account button) on the login failure screen when WoL is enabled for the server.
+  - Sends 5 magic packets (UDP port `9`, `TTL=64`, `1ms` interval) to the calculated broadcast address, then waits 20 seconds before automatically retrying login and restoring the last valid route (or `/#/dashboard`).
+
 ## v0.2 (2026-12-09)
 - **503 / 404 错误页下拉刷新恢复机制**：
   - 持续记录进入错误页前的最后一次正常页面路由（自动排除 `/503`、`/404`、`/login` 等异常/特殊页面）。

@@ -75,6 +75,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var spinner: View
     private lateinit var btnRetry: MaterialButton
     private lateinit var btnSwitch: MaterialButton
+    private lateinit var btnWake: MaterialButton
     private lateinit var statusScrim: View
     private lateinit var root: View
 
@@ -100,6 +101,7 @@ class MainActivity : AppCompatActivity() {
     private val stopRefreshFallback = Runnable {
         if (!isDestroyed) swipeRefresh.isRefreshing = false
     }
+    private var pendingWakeRunnable: Runnable? = null
 
     private var scriptHandler: ScriptHandler? = null
     private var currentScript: String? = null
@@ -129,6 +131,7 @@ class MainActivity : AppCompatActivity() {
         spinner = findViewById(R.id.spinner)
         btnRetry = findViewById(R.id.btnRetry)
         btnSwitch = findViewById(R.id.btnSwitch)
+        btnWake = findViewById(R.id.btnWake)
         statusScrim = findViewById(R.id.statusScrim)
 
         val content = findViewById<View>(R.id.content)
@@ -142,6 +145,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnSwitch.setOnClickListener { showSwitcher() }
+        btnWake.setOnClickListener { wakeAndLogin() }
         swipeRefresh.setColorSchemeResources(R.color.omv_blue)
         swipeRefresh.setOnChildScrollUpCallback { _, _ -> !canPullToRefresh }
         swipeRefresh.setOnRefreshListener {
@@ -222,6 +226,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        cancelPendingWake()
         io.shutdownNow()
         web.destroy()
         super.onDestroy()
@@ -392,6 +397,7 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------------------------ 登录
 
     private fun login(target: String = "/#/dashboard") {
+        cancelPendingWake()
         val s = server ?: return
         val a = account ?: return
         val ua = web.settings.userAgentString
@@ -594,6 +600,7 @@ class MainActivity : AppCompatActivity() {
         overlayDetail.visibility = View.GONE
         btnRetry.visibility = View.GONE
         btnSwitch.visibility = View.GONE
+        btnWake.visibility = View.GONE
     }
 
     private fun showError(text: String, detail: String?) {
@@ -605,9 +612,13 @@ class MainActivity : AppCompatActivity() {
         overlayDetail.text = detail ?: ""
         overlayDetail.visibility = if (detail.isNullOrBlank()) View.GONE else View.VISIBLE
         btnRetry.text = getString(R.string.retry)
-        btnRetry.setOnClickListener { reloginTimes.clear(); login() }
+        btnRetry.setOnClickListener {
+            reloginTimes.clear()
+            login(target = "/#" + (lastValidFragment ?: "/dashboard"))
+        }
         btnRetry.visibility = View.VISIBLE
         btnSwitch.visibility = View.VISIBLE
+        btnWake.visibility = if (server?.isWolEnabled == true) View.VISIBLE else View.GONE
     }
 
     private fun showLoggedOut() {
@@ -626,6 +637,65 @@ class MainActivity : AppCompatActivity() {
         }
         btnRetry.visibility = View.VISIBLE
         btnSwitch.visibility = View.VISIBLE
+        btnWake.visibility = View.GONE
+    }
+
+    private fun cancelPendingWake() {
+        pendingWakeRunnable?.let { root.removeCallbacks(it) }
+        pendingWakeRunnable = null
+    }
+
+    /** 发送 5 个 WoL 魔术唤醒包（端口 9、TTL 64、间隔 1ms），等待 5 秒后自动重试登录。 */
+    private fun wakeAndLogin() {
+        val s = server ?: return
+        val host = s.host ?: return
+        if (!s.isWolEnabled) return
+
+        cancelPendingWake()
+        val gen = ++loginGen
+        showLoading(getString(R.string.wol_sending, s.displayName))
+
+        io.execute {
+            val broadcastResult = try {
+                Result.success(
+                    WolSender.sendMagicPackets(
+                        host = host,
+                        mac = s.wolMac,
+                        subnetMask = s.wolSubnetMask,
+                        count = 5,
+                        port = 9,
+                        ttl = 64,
+                        intervalMs = 1L,
+                    )
+                )
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+
+            runOnUiThread {
+                if (gen != loginGen || isDestroyed) return@runOnUiThread
+                broadcastResult.fold(
+                    onSuccess = { broadcastIp ->
+                        showLoading(getString(R.string.wol_waiting, broadcastIp))
+                        val r = Runnable {
+                            pendingWakeRunnable = null
+                            if (gen != loginGen || isDestroyed) return@Runnable
+                            userLoggedOut = false
+                            reloginTimes.clear()
+                            login(target = "/#" + (lastValidFragment ?: "/dashboard"))
+                        }
+                        pendingWakeRunnable = r
+                        root.postDelayed(r, 20_000L)
+                    },
+                    onFailure = { err ->
+                        showError(
+                            getString(R.string.login_failed, s.displayName),
+                            getString(R.string.wol_failed, err.localizedMessage ?: err.javaClass.simpleName)
+                        )
+                    }
+                )
+            }
+        }
     }
 
     private fun hideOverlay() {

@@ -19,7 +19,15 @@ data class Server(
     val url: String,
     val trustSelfSigned: Boolean,
     val accounts: List<Account>,
+    /** 远程唤醒（WoL）MAC 地址，可为空。 */
+    val wolMac: String = "",
+    /** 远程唤醒（WoL）子网掩码，可为空。 */
+    val wolSubnetMask: String = "",
 ) {
+    /** 只有当 MAC 地址与子网掩码都已配置时，才激活远程唤醒功能。 */
+    val isWolEnabled: Boolean
+        get() = wolMac.isNotBlank() && wolSubnetMask.isNotBlank()
+
     /** 用于显示的名称：未设置名称时使用主机名。 */
     val displayName: String
         get() = name.ifBlank { Uri.parse(url).host ?: url }
@@ -128,6 +136,8 @@ class ServerRepository private constructor(context: Context) {
             url = o.getString("url"),
             trustSelfSigned = o.optBoolean("trustSelfSigned", false),
             accounts = accounts,
+            wolMac = o.optString("wolMac", ""),
+            wolSubnetMask = o.optString("wolSubnetMask", ""),
         )
     }
 
@@ -136,6 +146,8 @@ class ServerRepository private constructor(context: Context) {
         put("name", s.name)
         put("url", s.url)
         put("trustSelfSigned", s.trustSelfSigned)
+        put("wolMac", s.wolMac)
+        put("wolSubnetMask", s.wolSubnetMask)
         put("accounts", JSONArray().apply {
             s.accounts.forEach { a ->
                 put(JSONObject().apply {
