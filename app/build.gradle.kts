@@ -10,13 +10,18 @@ android {
         applicationId = "com.omvapp.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.3.1"
+        versionCode = 5
+        versionName = "0.4"
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
             // 便于直接安装测试：release 也使用 debug 签名。正式发布请替换为自己的签名配置。
             signingConfig = signingConfigs.getByName("debug")
         }

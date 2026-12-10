@@ -15,6 +15,7 @@ import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Base64
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.SslErrorHandler
@@ -50,8 +51,10 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.zip.GZIPInputStream
 import javax.net.ssl.HttpsURLConnection
 
 /**
@@ -65,6 +68,16 @@ import javax.net.ssl.HttpsURLConnection
  * 会话过期（OMV 跳回 #/login）时自动重复上述流程。
  */
 class MainActivity : AppCompatActivity() {
+
+    companion object {
+        private val MAIN_JS_REGEX = Regex(""".*/main(\.[a-f0-9]+)?\.js$""")
+        private val ON_CLICK_PATCH_REGEX =
+            Regex("""onClick\((\w+)\)\{\1\.children&&\1\.children\.length>0&&\(\1\.expanded=!\1\.expanded\),\1\.url&&this\.router\.navigate\(\[\1\.url\]\)\}""")
+        private val CSS_RGB_REGEX = Regex("""rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)""")
+        private val BAD_FILENAME_REGEX = Regex("""[\\/:*?"<>|]""")
+        private const val MAIN_JS_PATCH_VERSION = "v1"
+        private const val MAX_DISK_CACHE_FILES = 3
+    }
 
     private lateinit var swipeRefresh: SwipeRefreshLayout
     private lateinit var web: WebView
@@ -221,13 +234,18 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         web.onPause()
-        CookieManager.getInstance().flush()
+        // CookieManager.flush() 涉及磁盘 I/O，放到后台线程避免阻塞切后台动画
+        io.execute { CookieManager.getInstance().flush() }
         super.onPause()
     }
 
     override fun onDestroy() {
         cancelPendingWake()
+        swipeRefresh.removeCallbacks(stopRefreshFallback)
         io.shutdownNow()
+        web.stopLoading()
+        (web.parent as? ViewGroup)?.removeView(web)
+        web.clearHistory()
         web.destroy()
         super.onDestroy()
     }
@@ -241,7 +259,6 @@ class MainActivity : AppCompatActivity() {
         web.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
-            databaseEnabled = true
             loadWithOverviewMode = true
             useWideViewPort = true
             setSupportZoom(false)
@@ -258,10 +275,12 @@ class MainActivity : AppCompatActivity() {
         web.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val url = request.url
+                val path = url.path ?: return null
+                // 快速过滤：99% 的静态/接口请求不是 .js，直接放行避免任何对象分配与正则匹配
+                if (!path.endsWith(".js")) return null
                 val s = server ?: return null
                 if ((url.scheme == "http" || url.scheme == "https") && originOf(url) == s.origin) {
-                    val path = url.path ?: ""
-                    if (Regex(""".*/main(\.[a-f0-9]+)?\.js$""").matches(path)) {
+                    if (MAIN_JS_REGEX.matches(path)) {
                         return loadPatchedMainJs(url.toString(), s)
                     }
                 }
@@ -516,41 +535,85 @@ class MainActivity : AppCompatActivity() {
      * 对 OMV 前端的 main.*.js 做最小补丁，仅分离侧边栏父级菜单的点击行为：
      *  - 点右侧 > 箭头：仅展开/收起子菜单，不导航、不收起侧边栏；
      *  - 点左侧文字：仅导航至对应主页面并收起侧边栏，不自动展开子菜单。
+     * 带内存 + 磁盘二级缓存及 gzip 传输，冷启动无需重复下载和正则处理 ~2.6MB 脚本。
      * 若未匹配（例如未来版本结构变化），原样返回脚本内容，不影响正常使用。
      */
     private fun loadPatchedMainJs(urlStr: String, s: Server): WebResourceResponse? {
+        var conn: HttpURLConnection? = null
         return try {
-            val bytes = if (cachedMainUrl == urlStr && cachedMainBytes != null) {
-                cachedMainBytes!!
-            } else {
-                val conn = URL(urlStr).openConnection() as HttpURLConnection
-                if (conn is HttpsURLConnection && s.trustSelfSigned) {
-                    conn.sslSocketFactory = OmvAuth.trustAllFactory
-                    conn.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
-                }
-                conn.connectTimeout = 10_000
-                conn.readTimeout = 20_000
-                if (webUserAgent.isNotBlank()) conn.setRequestProperty("User-Agent", webUserAgent)
-                CookieManager.getInstance().getCookie(urlStr)?.let { conn.setRequestProperty("Cookie", it) }
-                val raw = conn.inputStream.use { it.readBytes() }.toString(Charsets.UTF_8)
-                conn.disconnect()
+            val bytes = when {
+                cachedMainUrl == urlStr && cachedMainBytes != null -> cachedMainBytes!!
+                else -> {
+                    val diskFile = mainJsCacheFile(urlStr)
+                    val loaded = if (diskFile.isFile && diskFile.length() > 0L) {
+                        diskFile.readBytes()
+                    } else {
+                        conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                            if (this is HttpsURLConnection && s.trustSelfSigned) {
+                                sslSocketFactory = OmvAuth.trustAllFactory
+                                hostnameVerifier = OmvAuth.trustAllHostnameVerifier
+                            }
+                            connectTimeout = 10_000
+                            readTimeout = 20_000
+                            setRequestProperty("Accept-Encoding", "gzip")
+                            if (webUserAgent.isNotBlank()) setRequestProperty("User-Agent", webUserAgent)
+                            CookieManager.getInstance().getCookie(urlStr)?.let { setRequestProperty("Cookie", it) }
+                        }
+                        val rawStream = if ("gzip".equals(conn.contentEncoding, ignoreCase = true)) {
+                            GZIPInputStream(conn.inputStream)
+                        } else {
+                            conn.inputStream
+                        }
+                        val raw = rawStream.use { it.readBytes() }.toString(Charsets.UTF_8)
 
-                var patched = raw.replace(
-                    Regex("""onClick\((\w+)\)\{\1\.children&&\1\.children\.length>0&&\(\1\.expanded=!\1\.expanded\),\1\.url&&this\.router\.navigate\(\[\1\.url\]\)\}"""),
-                    """onClick($1){window.__omvClickArrow?$1.children&&$1.children.length>0&&($1.expanded=!$1.expanded):$1.url&&this.router.navigate([$1.url])}"""
-                )
-                patched = patched.replace(
-                    "this.item.active=!1,this.item.expanded=this.matchesUrl(",
-                    "this.item.active=!1,this.item.expanded=window.__omvClickText?!1:this.matchesUrl("
-                )
-                patched.toByteArray(Charsets.UTF_8).also {
+                        var patched = raw.replace(
+                            ON_CLICK_PATCH_REGEX,
+                            """onClick($1){window.__omvClickArrow?$1.children&&$1.children.length>0&&($1.expanded=!$1.expanded):$1.url&&this.router.navigate([$1.url])}"""
+                        )
+                        patched = patched.replace(
+                            "this.item.active=!1,this.item.expanded=this.matchesUrl(",
+                            "this.item.active=!1,this.item.expanded=window.__omvClickText?!1:this.matchesUrl("
+                        )
+                        patched.toByteArray(Charsets.UTF_8).also { out ->
+                            writeMainJsDiskCache(diskFile, out)
+                        }
+                    }
                     cachedMainUrl = urlStr
-                    cachedMainBytes = it
+                    cachedMainBytes = loaded
+                    loaded
                 }
             }
             WebResourceResponse("application/javascript", "utf-8", ByteArrayInputStream(bytes))
         } catch (_: Exception) {
             null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun mainJsCacheFile(urlStr: String): File {
+        val dir = File(cacheDir, "mainjs")
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("$MAIN_JS_PATCH_VERSION|$urlStr".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return File(dir, "$digest.js")
+    }
+
+    private fun writeMainJsDiskCache(target: File, data: ByteArray) {
+        try {
+            val dir = target.parentFile ?: return
+            if (!dir.exists()) dir.mkdirs()
+            val tmp = File(dir, "${target.name}.tmp")
+            tmp.writeBytes(data)
+            tmp.renameTo(target)
+            // 仅保留最近 3 份缓存，防止长期积累占用空间
+            val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".js") } ?: return
+            if (files.size > MAX_DISK_CACHE_FILES) {
+                files.sortedByDescending { it.lastModified() }
+                    .drop(MAX_DISK_CACHE_FILES)
+                    .forEach { it.delete() }
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -645,7 +708,7 @@ class MainActivity : AppCompatActivity() {
         pendingWakeRunnable = null
     }
 
-    /** 发送 5 个 WoL 魔术唤醒包（端口 9、TTL 64、间隔 1ms），等待 5 秒后自动重试登录。 */
+    /** 发送 5 个 WoL 魔术唤醒包（端口 9、TTL 64、间隔 1ms），等待 20 秒后自动重试登录。 */
     private fun wakeAndLogin() {
         val s = server ?: return
         val host = s.host ?: return
@@ -725,7 +788,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun parseCssColor(s: String?): Int? {
         if (s == null) return null
-        val m = Regex("""rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)""").find(s) ?: return null
+        val m = CSS_RGB_REGEX.find(s) ?: return null
         val (r, g, b) = m.destructured
         return Color.rgb(r.toFloat().toInt(), g.toFloat().toInt(), b.toFloat().toInt())
     }
@@ -736,7 +799,7 @@ class MainActivity : AppCompatActivity() {
         io.execute {
             val msg = try {
                 val o = JSONObject(json)
-                val name = o.optString("name", "download").replace(Regex("""[\\/:*?"<>|]"""), "_").ifBlank { "download" }
+                val name = o.optString("name", "download").replace(BAD_FILENAME_REGEX, "_").ifBlank { "download" }
                 val mime = o.optString("mime", "application/octet-stream")
                 val dataUrl = o.getString("data")
                 val bytes = Base64.decode(dataUrl.substringAfter(","), Base64.DEFAULT)

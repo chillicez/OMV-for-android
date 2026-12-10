@@ -32,6 +32,12 @@ class ServerListActivity : AppCompatActivity() {
     }
 
     private val repo by lazy { ServerRepository.get(this) }
+    private val borderlessRipple by lazy {
+        TypedValue().also {
+            theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, it, true)
+        }.resourceId
+    }
+    private val density by lazy { resources.displayMetrics.density }
     private lateinit var container: LinearLayout
     private lateinit var emptyView: TextView
     private lateinit var fabAdd: ExtendedFloatingActionButton
@@ -97,6 +103,7 @@ class ServerListActivity : AppCompatActivity() {
         val cur = repo.current()
         val primary = MaterialColors.getColor(container, androidx.appcompat.R.attr.colorPrimary)
         val outline = MaterialColors.getColor(container, com.google.android.material.R.attr.colorOutlineVariant)
+        val iconMuted = MaterialColors.getColor(container, com.google.android.material.R.attr.colorOnSurfaceVariant)
 
         list.forEach { s ->
             val isCurrent = cur != null && cur.first.id == s.id
@@ -125,7 +132,7 @@ class ServerListActivity : AppCompatActivity() {
             }
             header.addView(ImageView(this).apply {
                 setImageResource(R.drawable.ic_server)
-                setColorFilter(if (isCurrent) primary else MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnSurfaceVariant))
+                setColorFilter(if (isCurrent) primary else iconMuted)
                 layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(10) }
             })
             header.addView(TextView(this).apply {
@@ -193,18 +200,14 @@ class ServerListActivity : AppCompatActivity() {
         }
     }
 
-    private fun iconButton(resId: Int, desc: String, onClick: () -> Unit): ImageButton {
-        val ripple = TypedValue().also {
-            theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, it, true)
-        }.resourceId
-        return ImageButton(this).apply {
+    private fun iconButton(resId: Int, desc: String, onClick: () -> Unit): ImageButton =
+        ImageButton(this).apply {
             setImageResource(resId)
             contentDescription = desc
-            setBackgroundResource(ripple)
+            setBackgroundResource(borderlessRipple)
             layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
             setOnClickListener { onClick() }
         }
-    }
 
     private fun confirmDelete(s: Server) {
         MaterialAlertDialogBuilder(this)
@@ -217,6 +220,5 @@ class ServerListActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun dp(v: Int): Int =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
+    private fun dp(v: Int): Int = (v * density + 0.5f).toInt()
 }

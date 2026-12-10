@@ -5,7 +5,6 @@ import android.content.Intent
 import android.graphics.Typeface
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -40,6 +39,7 @@ object AccountSwitcher {
             ctx.theme.resolveAttribute(android.R.attr.selectableItemBackground, it, true)
         }.resourceId
         val primary = MaterialColors.getColor(list, androidx.appcompat.R.attr.colorPrimary)
+        val iconMuted = MaterialColors.getColor(list, com.google.android.material.R.attr.colorOnSurfaceVariant)
 
         repo.servers().forEachIndexed { idx, s ->
             if (idx > 0) list.addView(MaterialDivider(ctx).apply {
@@ -81,7 +81,7 @@ object AccountSwitcher {
                 }
                 row.addView(ImageView(ctx).apply {
                     setImageResource(R.drawable.ic_account)
-                    setColorFilter(if (selected) primary else MaterialColors.getColor(row, com.google.android.material.R.attr.colorOnSurfaceVariant))
+                    setColorFilter(if (selected) primary else iconMuted)
                     layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(16) }
                 })
                 row.addView(TextView(ctx).apply {
@@ -120,7 +120,4 @@ object AccountSwitcher {
         dialog.setOnShowListener { dialog.behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED }
         dialog.show()
     }
-
-    @Suppress("unused")
-    private fun View.gone() { visibility = View.GONE }
 }

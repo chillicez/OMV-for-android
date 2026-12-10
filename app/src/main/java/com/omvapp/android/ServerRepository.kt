@@ -28,25 +28,28 @@ data class Server(
     val isWolEnabled: Boolean
         get() = wolMac.isNotBlank() && wolSubnetMask.isNotBlank()
 
+    private val parsedUri: Uri by lazy(LazyThreadSafetyMode.PUBLICATION) { Uri.parse(url) }
+
     /** 用于显示的名称：未设置名称时使用主机名。 */
-    val displayName: String
-        get() = name.ifBlank { Uri.parse(url).host ?: url }
+    val displayName: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        name.ifBlank { parsedUri.host ?: url }
+    }
 
     /** scheme://host[:port]，用于 WebView 的 origin 白名单。 */
-    val origin: String
-        get() {
-            val u = Uri.parse(url)
-            val port = if (u.port != -1) ":${u.port}" else ""
-            return "${u.scheme}://${u.host}$port"
-        }
+    val origin: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val port = if (parsedUri.port != -1) ":${parsedUri.port}" else ""
+        "${parsedUri.scheme}://${parsedUri.host}$port"
+    }
 
-    val host: String? get() = Uri.parse(url).host
+    val host: String? get() = parsedUri.host
 }
 
-/** 服务器与账户的本地存储（SharedPreferences + JSON）。密码字段已加密。 */
+/** 服务器与账户的本地存储（SharedPreferences + JSON，带内存缓存）。密码字段已加密。 */
 class ServerRepository private constructor(context: Context) {
 
     private val prefs = context.applicationContext.getSharedPreferences("servers", Context.MODE_PRIVATE)
+    @Volatile
+    private var cachedServers: List<Server>? = null
 
     companion object {
         @Volatile private var instance: ServerRepository? = null
@@ -68,13 +71,20 @@ class ServerRepository private constructor(context: Context) {
     }
 
     fun servers(): List<Server> {
-        val raw = prefs.getString("servers", null) ?: return emptyList()
-        return try {
-            val arr = JSONArray(raw)
-            (0 until arr.length()).map { parseServer(arr.getJSONObject(it)) }
-        } catch (e: Exception) {
+        cachedServers?.let { return it }
+        val raw = prefs.getString("servers", null)
+        val parsed = if (raw == null) {
             emptyList()
+        } else {
+            try {
+                val arr = JSONArray(raw)
+                (0 until arr.length()).map { parseServer(arr.getJSONObject(it)) }
+            } catch (e: Exception) {
+                emptyList()
+            }
         }
+        cachedServers = parsed
+        return parsed
     }
 
     fun server(id: String?): Server? = servers().firstOrNull { it.id == id }
@@ -119,6 +129,7 @@ class ServerRepository private constructor(context: Context) {
     }
 
     private fun write(list: List<Server>) {
+        cachedServers = list.toList()
         val arr = JSONArray()
         list.forEach { arr.put(toJson(it)) }
         prefs.edit().putString("servers", arr.toString()).apply()

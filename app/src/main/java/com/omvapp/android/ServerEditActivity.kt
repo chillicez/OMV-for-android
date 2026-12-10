@@ -32,6 +32,12 @@ class ServerEditActivity : AppCompatActivity() {
 
     private val repo by lazy { ServerRepository.get(this) }
     private val io = Executors.newSingleThreadExecutor()
+    private val borderlessRipple by lazy {
+        TypedValue().also {
+            theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, it, true)
+        }.resourceId
+    }
+    private val density by lazy { resources.displayMetrics.density }
 
     private lateinit var etName: TextInputEditText
     private lateinit var tilUrl: TextInputLayout
@@ -331,19 +337,14 @@ class ServerEditActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun iconButton(resId: Int, desc: String, onClick: () -> Unit): ImageButton {
-        val ripple = TypedValue().also {
-            theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, it, true)
-        }.resourceId
-        return ImageButton(this).apply {
+    private fun iconButton(resId: Int, desc: String, onClick: () -> Unit): ImageButton =
+        ImageButton(this).apply {
             setImageResource(resId)
             contentDescription = desc
-            setBackgroundResource(ripple)
+            setBackgroundResource(borderlessRipple)
             layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
             setOnClickListener { onClick() }
         }
-    }
 
-    private fun dp(v: Int): Int =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
+    private fun dp(v: Int): Int = (v * density + 0.5f).toInt()
 }

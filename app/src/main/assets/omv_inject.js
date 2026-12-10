@@ -156,28 +156,44 @@
   }
 
   var drawerObserver = null;
-  var observedDrawer = null;
+  var observedDrawers = [];
+  var menuItemEl = null;
 
-  function watchDrawer(nav) {
-    var drawer = nav.closest ? nav.closest('mat-sidenav') : null;
-    if (!drawer || drawer === observedDrawer) { return; }
-    observedDrawer = drawer;
+  function watchDrawers() {
+    var drawers = document.querySelectorAll('mat-sidenav');
+    if (!drawers.length) { return; }
+    if (drawers.length === observedDrawers.length) {
+      var same = true;
+      for (var i = 0; i < drawers.length; i++) {
+        if (drawers[i] !== observedDrawers[i]) { same = false; break; }
+      }
+      if (same) { return; }
+    }
+    observedDrawers = Array.prototype.slice.call(drawers);
     if (drawerObserver) { drawerObserver.disconnect(); }
     try {
       drawerObserver = new MutationObserver(function () { updatePtr(null); });
-      drawerObserver.observe(drawer, { attributes: true, attributeFilter: ['class'] });
+      for (var j = 0; j < observedDrawers.length; j++) {
+        drawerObserver.observe(observedDrawers[j], { attributes: true, attributeFilter: ['class'] });
+      }
     } catch (e) { /* ignore */ }
   }
 
   function ensureMenuItem() {
     ensureStyle();
-    if (document.getElementById(ITEM_ID)) { return true; }
+    if (menuItemEl && menuItemEl.isConnected) { return true; }
+    var existing = document.getElementById(ITEM_ID);
+    if (existing) {
+      menuItemEl = existing;
+      watchDrawers();
+      return true;
+    }
     var nav = document.querySelector('omv-navigation-bar');
     if (!nav) { return false; }
     var inner = nav.parentElement;
     if (!inner) { return false; }
     inner.classList.add('omvapp-sidenav-inner');
-    watchDrawer(nav);
+    watchDrawers();
 
     var item = document.createElement('div');
     item.id = ITEM_ID;
@@ -195,6 +211,7 @@
       post('openSwitcher');
     });
     inner.appendChild(item);
+    menuItemEl = item;
     return true;
   }
 
@@ -233,11 +250,24 @@
 
   // ---------------------------------------------------------------- 5. 下拉刷新可用性通知
   var lastPtr = null;
+  var cachedOutlet = null;
+  var scrollPending = false;
+
   function isSidenavOrOverlayOpen() {
-    if (document.querySelector('mat-sidenav.mat-drawer-opened')) { return true; }
-    if (document.querySelector('.mat-drawer-backdrop.mat-drawer-shown')) { return true; }
+    for (var i = 0; i < observedDrawers.length; i++) {
+      var d = observedDrawers[i];
+      if (d && d.isConnected && d.classList.contains('mat-drawer-opened')) { return true; }
+    }
+    if (!observedDrawers.length && document.querySelector('mat-sidenav.mat-drawer-opened')) { return true; }
     if (document.querySelector('.cdk-overlay-pane')) { return true; }
     return false;
+  }
+
+  function getOutlet() {
+    if (!cachedOutlet || !cachedOutlet.isConnected) {
+      cachedOutlet = document.getElementById('omv-workbench-router-outlet');
+    }
+    return cachedOutlet;
   }
 
   function hasScrolledAncestor(el) {
@@ -256,7 +286,7 @@
     } else if (touchTarget && touchTarget.closest && (touchTarget.closest('mat-sidenav') || touchTarget.closest('.cdk-overlay-pane'))) {
       ok = false;
     } else {
-      var outlet = document.getElementById('omv-workbench-router-outlet');
+      var outlet = getOutlet();
       if (outlet && outlet.scrollTop > 1) { ok = false; }
       else if (window.scrollY > 1) { ok = false; }
       else if (touchTarget && hasScrolledAncestor(touchTarget)) { ok = false; }
@@ -267,20 +297,30 @@
     }
   }
 
-  window.addEventListener('scroll', function () { updatePtr(null); }, { capture: true, passive: true });
+  window.addEventListener('scroll', function () {
+    if (scrollPending) { return; }
+    scrollPending = true;
+    (window.requestAnimationFrame || setTimeout)(function () {
+      scrollPending = false;
+      updatePtr(null);
+    });
+  }, { capture: true, passive: true });
   window.addEventListener('touchstart', function (ev) { updatePtr(ev.target); }, { capture: true, passive: true });
   window.addEventListener('hashchange', function () {
-    setTimeout(function () { updatePtr(null); }, 100);
+    setTimeout(function () { updatePtr(null); reportTheme(); }, 100);
   }, { passive: true });
 
   // ---------------------------------------------------------------- 6. 顶栏颜色（避开动画热路径）
   var lastColor = null;
+  var cachedBar = null;
   function isEmpty(c) { return !c || c === 'rgba(0, 0, 0, 0)' || c === 'transparent'; }
   function reportTheme() {
     if (!document.body) { return; }
     var bodyColor = getComputedStyle(document.body).backgroundColor;
-    var bar = document.querySelector('omv-top-bar .mat-toolbar, omv-top-bar mat-toolbar, omv-top-bar');
-    var top = bar ? getComputedStyle(bar).backgroundColor : '';
+    if (!cachedBar || !cachedBar.isConnected) {
+      cachedBar = document.querySelector('omv-top-bar .mat-toolbar, omv-top-bar mat-toolbar, omv-top-bar');
+    }
+    var top = cachedBar ? getComputedStyle(cachedBar).backgroundColor : '';
     if (isEmpty(top)) { top = bodyColor; }
     if (isEmpty(top)) { return; }
     var c = top + '|' + (isEmpty(bodyColor) ? top : bodyColor);
@@ -335,7 +375,7 @@
   }
   function onDomChange() {
     // 菜单项已挂载时完全不触发任何重排/查询，保证侧边栏动画 0 顿卡
-    if (document.getElementById(ITEM_ID)) { return; }
+    if (menuItemEl && menuItemEl.isConnected) { return; }
     if (mountTimer) { return; }
     mountTimer = setTimeout(checkMount, 80);
   }
@@ -344,12 +384,13 @@
     try {
       new MutationObserver(onDomChange).observe(document.documentElement, { childList: true, subtree: true });
     } catch (e) { /* ignore */ }
-    // 仅低频检查主题变化与菜单兜底（避开动画帧）
+    // 仅在前台低频检查主题变化与菜单兜底（页面后台时跳过，节省电量与 CPU）
     setInterval(function () {
-      if (!document.getElementById(ITEM_ID)) { ensureMenuItem(); }
+      if (document.hidden) { return; }
+      if (!menuItemEl || !menuItemEl.isConnected) { ensureMenuItem(); }
       reportTheme();
       updatePtr(null);
-    }, 3000);
+    }, 5000);
   }
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', start);

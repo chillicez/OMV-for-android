@@ -7,6 +7,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
+import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocketFactory
@@ -33,24 +34,26 @@ object OmvAuth {
     }
 
     fun login(server: Server, username: String, password: String, userAgent: String? = null): Result {
+        var conn: HttpURLConnection? = null
         return try {
             val url = URL(server.url.trimEnd('/') + "/rpc.php")
-            val conn = url.openConnection() as HttpURLConnection
-            if (conn is HttpsURLConnection && server.trustSelfSigned) {
-                conn.sslSocketFactory = trustAllFactory
-                conn.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
-            }
-            conn.requestMethod = "POST"
-            conn.connectTimeout = 10_000
-            conn.readTimeout = 20_000
-            conn.doOutput = true
-            conn.instanceFollowRedirects = false
-            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            conn.setRequestProperty("Accept", "application/json")
-            // OMV 服务端（如 download.php）会校验会话与 User-Agent 是否一致，
-            // 必须使用与 WebView 完全相同的 User-Agent 登录，否则加载图表等接口会返回 401 并销毁会话。
-            if (!userAgent.isNullOrBlank()) {
-                conn.setRequestProperty("User-Agent", userAgent)
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                if (this is HttpsURLConnection && server.trustSelfSigned) {
+                    sslSocketFactory = trustAllFactory
+                    hostnameVerifier = trustAllHostnameVerifier
+                }
+                requestMethod = "POST"
+                connectTimeout = 10_000
+                readTimeout = 20_000
+                doOutput = true
+                instanceFollowRedirects = false
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+                // OMV 服务端（如 download.php）会校验会话与 User-Agent 是否一致，
+                // 必须使用与 WebView 完全相同的 User-Agent 登录，否则加载图表等接口会返回 401 并销毁会话。
+                if (!userAgent.isNullOrBlank()) {
+                    setRequestProperty("User-Agent", userAgent)
+                }
             }
 
             val body = JSONObject().apply {
@@ -70,7 +73,6 @@ object OmvAuth {
             val cookies = conn.headerFields.entries
                 .filter { it.key != null && it.key.equals("Set-Cookie", ignoreCase = true) }
                 .flatMap { it.value }
-            conn.disconnect()
 
             val json = try { JSONObject(text) } catch (e: Exception) { null }
                 ?: return Result.Failure("HTTP $code")
@@ -91,10 +93,14 @@ object OmvAuth {
             )
         } catch (e: Exception) {
             Result.Failure(e.localizedMessage ?: e.javaClass.simpleName)
+        } finally {
+            conn?.disconnect()
         }
     }
 
     /** 仅在用户为该服务器勾选“信任自签名证书”时使用。 */
+    internal val trustAllHostnameVerifier: HostnameVerifier = HostnameVerifier { _, _ -> true }
+
     internal val trustAllFactory: SSLSocketFactory by lazy {
         createTrustAllFactory()
     }

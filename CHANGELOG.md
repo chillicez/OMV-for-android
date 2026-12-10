@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## v0.4 (2026-12-10)
+- **代码和性能优化**
+- **Code and performance optimizations**
+
 ## v0.3.1 (2026-12-10)
 - **服务器配置页面 UI 小幅度调整**
 - **Minor UI adjustments to the server configuration screen**
