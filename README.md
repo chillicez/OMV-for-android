@@ -17,6 +17,8 @@
 3. **移动端交互优化**：
    - **修复通知侧边栏过宽问题**：原版 OMV Mobile WebUI 右侧通知栏在手机竖屏下几乎占满全屏，极难点击外部区域收起；本应用将其宽度限制为最大 `80vw`，确保至少留出屏幕左侧 1/5 的空白区域以便轻松点击关闭。
    - 优化了左侧导航栏弹出动画的流畅度，并分离了父级菜单“文字跳转页面”与“右侧箭头展开子菜单”的点击逻辑。
+4. **错误页下拉恢复（v0.2）**：在 `503` / `404` 错误页面下拉刷新时，自动回退至出错前的正常页面或仪表盘主页，并在需要时自动重新登录。
+5. **远程唤醒（Wake-on-LAN，v0.3）**：支持为服务器配置 MAC 地址与子网掩码，在无法登录时提供一键发送唤醒包并自动重试登录。
 
 ### 构建与已知限制
 - **构建方式**：使用 Android Studio 打开项目并同步 Gradle 依赖即可编译安装（APK / Debug / Release）。
@@ -48,6 +50,8 @@ An **unofficial, personal experimental project (not affiliated with or endorsed 
 3. **Mobile UX Fixes**:
    - **Fixed oversized notification drawer**: The stock OMV mobile notification bar is too wide on portrait phones, making it difficult to tap outside to dismiss. This wrapper caps its width at `80vw`, leaving at least 20% of the screen width on the left for easy dismissal.
    - Improved left drawer opening animation smoothness and separated parent menu text navigation from the right chevron submenu toggle.
+4. **Error Page Recovery (v0.2)**: Pulling to refresh on `503` / `404` error pages automatically recovers to the last valid page (or dashboard) and re-authenticates if needed.
+5. **Wake-on-LAN Support (v0.3)**: Optional MAC address and subnet mask configuration per server, allowing one-tap remote wake and automatic login retry when the server is unreachable.
 
 ### Build & Known Limitations
 - **Build**: Open the project in Android Studio, sync Gradle, and build/install onto your Android device.
