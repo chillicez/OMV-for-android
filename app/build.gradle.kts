@@ -10,8 +10,9 @@ android {
         applicationId = "com.omvapp.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.4"
+        versionCode = 6
+        versionName = "0.4.1"
+        base.archivesName.set("OMV-for-android")
     }
 
     buildTypes {

@@ -133,17 +133,21 @@
       '.omv-notification-bar .list-item-message{' +
         'max-width:100%!important;' +
       '}' +
-      /* 3. 左侧导航栏底部固定“服务器 / 账户”项 */
+      /* 3. 左侧导航栏底部固定“服务器 / 账户”项（适配新版浅色侧边栏，同步支持深色主题） */
       '.omvapp-sidenav-inner{display:flex!important;flex-direction:column!important;height:100%!important;overflow:hidden!important;}' +
       '.omvapp-sidenav-inner>omv-navigation-bar{display:block;flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;}' +
       '#' + ITEM_ID + '{flex:0 0 auto;display:flex;align-items:center;gap:16px;box-sizing:border-box;' +
-        'min-height:56px;padding:8px 16px;cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent;' +
-        'border-top:1px solid rgba(255,255,255,.15);background:inherit;color:rgba(255,255,255,.87);font:inherit;}' +
-      '#' + ITEM_ID + ':active{background-color:rgba(255,255,255,.12);}' +
-      '#' + ITEM_ID + ' svg{width:24px;height:24px;flex:0 0 24px;fill:currentColor;opacity:.92;}' +
+        'min-height:56px;padding:10px 16px;cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent;' +
+        'border-top:2px solid #5dacdf;background:inherit;color:#171c1f;' +
+        'font-family:inherit;font-size:16px;font-weight:400;line-height:24px;}' +
+      '#' + ITEM_ID + ':active{background-color:rgba(93,172,223,.18);}' +
+      '#' + ITEM_ID + ' svg{width:24px;height:24px;flex:0 0 24px;fill:#41474e;}' +
       '#' + ITEM_ID + ' .omvapp-texts{display:flex;flex-direction:column;min-width:0;}' +
-      '#' + ITEM_ID + ' .omvapp-title{font-size:15px;font-weight:400;line-height:20px;}' +
-      '#' + ITEM_ID + ' .omvapp-sub{font-size:12px;line-height:16px;opacity:.7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}';
+      '#' + ITEM_ID + ' .omvapp-title{font-family:inherit;font-size:16px;font-weight:400;line-height:24px;color:inherit;}' +
+      '#' + ITEM_ID + ' .omvapp-sub{font-family:inherit;font-size:12px;font-weight:400;line-height:16px;opacity:.68;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+      '.omv-dark-theme #' + ITEM_ID + '{color:rgba(255,255,255,.87);}' +
+      '.omv-dark-theme #' + ITEM_ID + ' svg{fill:rgba(255,255,255,.87);}' +
+      '.omv-dark-theme #' + ITEM_ID + ':active{background-color:rgba(255,255,255,.12);}';
     var st = document.createElement('style');
     st.id = STYLE_ID;
     st.textContent = css;
@@ -158,6 +162,44 @@
   var drawerObserver = null;
   var observedDrawers = [];
   var menuItemEl = null;
+  var lastSearchTouch = 0;
+
+  /* 禁止打开侧边栏时自动把焦点放到搜索框（避免弹出输入法遮挡下方菜单），用户手动点击搜索框时仍可正常输入 */
+  function disableSearchAutoFocus(nav) {
+    if (!nav) { return; }
+    var inputs = nav.querySelectorAll('input');
+    for (var i = 0; i < inputs.length; i++) {
+      if (inputs[i].getAttribute('tabindex') !== '-1') {
+        inputs[i].setAttribute('tabindex', '-1');
+      }
+    }
+  }
+
+  function blurNavInputIfAuto() {
+    var ae = document.activeElement;
+    if (!ae || ae.tagName !== 'INPUT') { return; }
+    if (ae.closest && ae.closest('omv-navigation-bar') && (Date.now() - lastSearchTouch) > 500) {
+      ae.blur();
+    }
+  }
+
+  ['pointerdown', 'touchstart', 'mousedown'].forEach(function (t) {
+    document.addEventListener(t, function (ev) {
+      var el = ev.target;
+      if (el && el.closest && el.closest('omv-navigation-bar .search')) {
+        lastSearchTouch = Date.now();
+      }
+    }, { capture: true, passive: true });
+  });
+
+  document.addEventListener('focusin', function (ev) {
+    var el = ev.target;
+    if (el && el.tagName === 'INPUT' && el.closest && el.closest('omv-navigation-bar')) {
+      if ((Date.now() - lastSearchTouch) > 500) {
+        el.blur();
+      }
+    }
+  }, true);
 
   function watchDrawers() {
     var drawers = document.querySelectorAll('mat-sidenav');
@@ -172,7 +214,10 @@
     observedDrawers = Array.prototype.slice.call(drawers);
     if (drawerObserver) { drawerObserver.disconnect(); }
     try {
-      drawerObserver = new MutationObserver(function () { updatePtr(null); });
+      drawerObserver = new MutationObserver(function () {
+        updatePtr(null);
+        blurNavInputIfAuto();
+      });
       for (var j = 0; j < observedDrawers.length; j++) {
         drawerObserver.observe(observedDrawers[j], { attributes: true, attributeFilter: ['class'] });
       }
@@ -181,6 +226,8 @@
 
   function ensureMenuItem() {
     ensureStyle();
+    var nav = document.querySelector('omv-navigation-bar');
+    if (nav) { disableSearchAutoFocus(nav); }
     if (menuItemEl && menuItemEl.isConnected) { return true; }
     var existing = document.getElementById(ITEM_ID);
     if (existing) {
@@ -188,7 +235,6 @@
       watchDrawers();
       return true;
     }
-    var nav = document.querySelector('omv-navigation-bar');
     if (!nav) { return false; }
     var inner = nav.parentElement;
     if (!inner) { return false; }

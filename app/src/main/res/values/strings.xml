@@ -56,6 +56,6 @@
     <string name="continue_save">继续保存</string>
     <string name="try_wol">尝试远程唤醒</string>
     <string name="wol_sending">正在向 %1$s 发送远程唤醒包…</string>
-    <string name="wol_waiting">已发送唤醒包（%1$s），20 秒后自动重试登录…</string>
+    <string name="wol_waiting">已发送唤醒包（%1$s），%2$d 秒后自动重试登录…</string>
     <string name="wol_failed">发送远程唤醒包失败：%1$s</string>
 </resources>

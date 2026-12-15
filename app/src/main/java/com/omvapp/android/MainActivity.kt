@@ -739,16 +739,28 @@ class MainActivity : AppCompatActivity() {
                 if (gen != loginGen || isDestroyed) return@runOnUiThread
                 broadcastResult.fold(
                     onSuccess = { broadcastIp ->
-                        showLoading(getString(R.string.wol_waiting, broadcastIp))
-                        val r = Runnable {
-                            pendingWakeRunnable = null
-                            if (gen != loginGen || isDestroyed) return@Runnable
-                            userLoggedOut = false
-                            reloginTimes.clear()
-                            login(target = "/#" + (lastValidFragment ?: "/dashboard"))
+                        var remainingSec = 20
+                        showLoading(getString(R.string.wol_waiting, broadcastIp, remainingSec))
+                        val tick = object : Runnable {
+                            override fun run() {
+                                if (gen != loginGen || isDestroyed) {
+                                    pendingWakeRunnable = null
+                                    return
+                                }
+                                remainingSec--
+                                if (remainingSec > 0) {
+                                    overlayText.text = getString(R.string.wol_waiting, broadcastIp, remainingSec)
+                                    root.postDelayed(this, 1_000L)
+                                } else {
+                                    pendingWakeRunnable = null
+                                    userLoggedOut = false
+                                    reloginTimes.clear()
+                                    login(target = "/#" + (lastValidFragment ?: "/dashboard"))
+                                }
+                            }
                         }
-                        pendingWakeRunnable = r
-                        root.postDelayed(r, 20_000L)
+                        pendingWakeRunnable = tick
+                        root.postDelayed(tick, 1_000L)
                     },
                     onFailure = { err ->
                         showError(

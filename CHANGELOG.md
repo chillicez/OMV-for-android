@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## v0.4.1 (2026-12-15)
+- **openmediavault 8.9.0-1 WebUI 适配**（浅色侧边栏配色与搜索框自动聚焦优化），并优化远程唤醒倒计时显示。
+- **Adapted for openmediavault 8.9.0-1 WebUI** (light sidebar styling & search input autofocus fix), and added per-second countdown for Wake-on-LAN waiting.
+
 ## v0.4 (2026-12-10)
 - **代码和性能优化**
 - **Code and performance optimizations**
