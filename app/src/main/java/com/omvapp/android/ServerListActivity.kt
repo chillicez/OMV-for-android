@@ -136,7 +136,7 @@ class ServerListActivity : AppCompatActivity() {
                 layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(10) }
             })
             header.addView(TextView(this).apply {
-                text = s.displayName
+                text = "${s.displayName}  [${s.type.label}]"
                 setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_TitleMedium)
                 setTypeface(typeface, Typeface.BOLD)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)

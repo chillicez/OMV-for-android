@@ -23,7 +23,9 @@
   function post(msg) {
     try {
       if (window.OmvApp && typeof window.OmvApp.postMessage === 'function') {
-        window.OmvApp.postMessage(typeof msg === 'string' ? msg : JSON.stringify(msg));
+        var payload = typeof msg === 'string' ? msg : JSON.stringify(msg);
+        if (CFG.bridgeToken) { payload = 'tok:' + CFG.bridgeToken + ':' + payload; }
+        window.OmvApp.postMessage(payload);
       }
     } catch (e) { /* ignore */ }
   }
@@ -378,17 +380,33 @@
 
   // ---------------------------------------------------------------- 7. 文件下载
   var blobs = {};
+  var blobKeys = [];
+  var MAX_BLOBS = 16;
   try {
     var origCreate = URL.createObjectURL;
     URL.createObjectURL = function (obj) {
       var u = origCreate.apply(this, arguments);
-      try { if (obj instanceof Blob) { blobs[u] = obj; } } catch (e) { /* ignore */ }
+      try {
+        if (obj instanceof Blob) {
+          blobs[u] = obj;
+          blobKeys.push(u);
+          while (blobKeys.length > MAX_BLOBS) {
+            var old = blobKeys.shift();
+            delete blobs[old];
+          }
+        }
+      } catch (e) { /* ignore */ }
       return u;
     };
     var origRevoke = URL.revokeObjectURL;
     URL.revokeObjectURL = function (u) {
       var self = this, args = arguments;
-      setTimeout(function () { delete blobs[u]; origRevoke.apply(self, args); }, 30000);
+      setTimeout(function () {
+        delete blobs[u];
+        var idx = blobKeys.indexOf(u);
+        if (idx !== -1) { blobKeys.splice(idx, 1); }
+        origRevoke.apply(self, args);
+      }, 30000);
     };
   } catch (e) { /* ignore */ }
 

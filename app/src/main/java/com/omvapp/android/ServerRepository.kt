@@ -6,6 +6,16 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
+enum class ServerType(val label: String) {
+    OMV("OMV"),
+    OPENWRT("OpenWrt");
+
+    companion object {
+        fun fromName(name: String?): ServerType =
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: OMV
+    }
+}
+
 data class Account(
     val id: String,
     val username: String,
@@ -19,14 +29,16 @@ data class Server(
     val url: String,
     val trustSelfSigned: Boolean,
     val accounts: List<Account>,
-    /** 远程唤醒（WoL）MAC 地址，可为空。 */
+    /** 服务器类型：OMV 或 OpenWrt，默认 OMV 以兼容旧配置。 */
+    val type: ServerType = ServerType.OMV,
+    /** 远程唤醒（WoL）MAC 地址，仅 OMV 使用，可为空。 */
     val wolMac: String = "",
-    /** 远程唤醒（WoL）子网掩码，可为空。 */
+    /** 远程唤醒（WoL）子网掩码，仅 OMV 使用，可为空。 */
     val wolSubnetMask: String = "",
 ) {
-    /** 只有当 MAC 地址与子网掩码都已配置时，才激活远程唤醒功能。 */
+    /** 只有 OMV 且 MAC 地址与子网掩码都已配置时，才激活远程唤醒功能。 */
     val isWolEnabled: Boolean
-        get() = wolMac.isNotBlank() && wolSubnetMask.isNotBlank()
+        get() = type == ServerType.OMV && wolMac.isNotBlank() && wolSubnetMask.isNotBlank()
 
     private val parsedUri: Uri by lazy(LazyThreadSafetyMode.PUBLICATION) { Uri.parse(url) }
 
@@ -35,13 +47,12 @@ data class Server(
         name.ifBlank { parsedUri.host ?: url }
     }
 
-    /** scheme://host[:port]，用于 WebView 的 origin 白名单。 */
+    /** scheme://host[:port]（已规范化：scheme/host 小写，剔除默认端口 80/443），用于 WebView origin 白名单。 */
     val origin: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        val port = if (parsedUri.port != -1) ":${parsedUri.port}" else ""
-        "${parsedUri.scheme}://${parsedUri.host}$port"
+        ServerRepository.originOf(parsedUri)
     }
 
-    val host: String? get() = parsedUri.host
+    val host: String? get() = parsedUri.host?.lowercase()
 }
 
 /** 服务器与账户的本地存储（SharedPreferences + JSON，带内存缓存）。密码字段已加密。 */
@@ -58,15 +69,33 @@ class ServerRepository private constructor(context: Context) {
 
         fun newId(): String = UUID.randomUUID().toString()
 
-        /** 规范化用户输入的地址：补全 scheme、去掉末尾斜杠和 #/... 片段。 */
+        /** 返回规范化的 origin（scheme/host 小写，剔除 http:80 / https:443 默认端口）。 */
+        fun originOf(u: Uri): String {
+            val scheme = u.scheme?.lowercase().orEmpty()
+            val host = u.host?.lowercase().orEmpty()
+            val port = u.port
+            val includePort = port != -1 && !((scheme == "http" && port == 80) || (scheme == "https" && port == 443))
+            val portPart = if (includePort) ":$port" else ""
+            val hostPart = if (host.contains(':') && !host.startsWith("[")) "[$host]" else host
+            return "$scheme://$hostPart$portPart"
+        }
+
+        /** 规范化用户输入的地址：补全 scheme、统一小写 scheme/host、剔除默认端口、去掉 query/fragment 与末尾斜杠。 */
         fun normalizeUrl(input: String): String? {
             var s = input.trim()
             if (s.isEmpty()) return null
             if (!s.contains("://")) s = "http://$s"
-            s = s.substringBefore('#').trimEnd('/')
+            s = s.substringBefore('#').substringBefore('?').trimEnd('/')
             val u = Uri.parse(s)
-            if (u.scheme !in listOf("http", "https") || u.host.isNullOrBlank()) return null
-            return s
+            val scheme = u.scheme?.lowercase() ?: return null
+            val host = u.host?.lowercase()
+            if (scheme !in listOf("http", "https") || host.isNullOrBlank()) return null
+            val port = u.port
+            val includePort = port != -1 && !((scheme == "http" && port == 80) || (scheme == "https" && port == 443))
+            val portPart = if (includePort) ":$port" else ""
+            val hostPart = if (host.contains(':') && !host.startsWith("[")) "[$host]" else host
+            val path = u.encodedPath.orEmpty().trimEnd('/')
+            return "$scheme://$hostPart$portPart$path"
         }
     }
 
@@ -78,7 +107,15 @@ class ServerRepository private constructor(context: Context) {
         } else {
             try {
                 val arr = JSONArray(raw)
-                (0 until arr.length()).map { parseServer(arr.getJSONObject(it)) }
+                val out = ArrayList<Server>(arr.length())
+                for (i in 0 until arr.length()) {
+                    try {
+                        out.add(parseServer(arr.getJSONObject(i)))
+                    } catch (_: Exception) {
+                        // M8: 单条记录损坏时跳过该条，保留其余正常服务器
+                    }
+                }
+                out
             } catch (e: Exception) {
                 emptyList()
             }
@@ -137,16 +174,23 @@ class ServerRepository private constructor(context: Context) {
 
     private fun parseServer(o: JSONObject): Server {
         val accArr = o.optJSONArray("accounts") ?: JSONArray()
-        val accounts = (0 until accArr.length()).map {
-            val a = accArr.getJSONObject(it)
-            Account(a.getString("id"), a.getString("username"), a.getString("encPassword"))
+        val accounts = ArrayList<Account>(accArr.length())
+        for (i in 0 until accArr.length()) {
+            try {
+                val a = accArr.getJSONObject(i)
+                accounts.add(Account(a.getString("id"), a.getString("username"), a.getString("encPassword")))
+            } catch (_: Exception) {
+                // M8: 跳过损坏的单条账户记录
+            }
         }
+        val rawUrl = o.getString("url")
         return Server(
             id = o.getString("id"),
             name = o.optString("name", ""),
-            url = o.getString("url"),
+            url = normalizeUrl(rawUrl) ?: rawUrl,
             trustSelfSigned = o.optBoolean("trustSelfSigned", false),
             accounts = accounts,
+            type = ServerType.fromName(o.optString("type", ServerType.OMV.name)),
             wolMac = o.optString("wolMac", ""),
             wolSubnetMask = o.optString("wolSubnetMask", ""),
         )
@@ -157,6 +201,7 @@ class ServerRepository private constructor(context: Context) {
         put("name", s.name)
         put("url", s.url)
         put("trustSelfSigned", s.trustSelfSigned)
+        put("type", s.type.name)
         put("wolMac", s.wolMac)
         put("wolSubnetMask", s.wolSubnetMask)
         put("accounts", JSONArray().apply {

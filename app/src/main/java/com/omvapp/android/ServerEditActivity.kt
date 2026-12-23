@@ -13,14 +13,20 @@ import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updatePadding
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.concurrent.Executors
 
 /** 添加或编辑单个 NAS 服务器及其账户列表。 */
@@ -28,6 +34,9 @@ class ServerEditActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_SERVER_ID = "server_id"
+        private const val STATE_SERVER_ID = "state_server_id"
+        private const val STATE_ACCOUNTS = "state_accounts"
+        private const val STATE_TYPE = "state_type"
     }
 
     private val repo by lazy { ServerRepository.get(this) }
@@ -39,6 +48,8 @@ class ServerEditActivity : AppCompatActivity() {
     }
     private val density by lazy { resources.displayMetrics.density }
 
+    private lateinit var tgServerType: MaterialButtonToggleGroup
+    private lateinit var wolSection: View
     private lateinit var etName: TextInputEditText
     private lateinit var tilUrl: TextInputLayout
     private lateinit var etUrl: TextInputEditText
@@ -51,17 +62,36 @@ class ServerEditActivity : AppCompatActivity() {
     private lateinit var tvNoAccounts: TextView
 
     private var serverId: String = ServerRepository.newId()
-    private var isEditing = false
     private val accounts = mutableListOf<Account>()
+    private var pendingSaveAfterAccount = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_server_edit)
 
+        val root = findViewById<View>(R.id.root)
+        val scroll = (root as? ViewGroup)?.getChildAt(1)
+        if (scroll != null) {
+            val basePad = dp(16)
+            ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+                val bars = insets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime()
+                )
+                scroll.updatePadding(
+                    left = basePad + bars.left,
+                    right = basePad + bars.right,
+                    bottom = basePad + bars.bottom
+                )
+                insets
+            }
+        }
+
         val toolbar = findViewById<MaterialToolbar>(R.id.toolbar)
         toolbar.setNavigationOnClickListener { finish() }
 
+        tgServerType = findViewById(R.id.tgServerType)
+        wolSection = findViewById(R.id.wolSection)
         etName = findViewById(R.id.etName)
         tilUrl = findViewById(R.id.tilUrl)
         etUrl = findViewById(R.id.etUrl)
@@ -77,11 +107,37 @@ class ServerEditActivity : AppCompatActivity() {
         val btnSave = findViewById<MaterialButton>(R.id.btnSave)
         val btnDelete = findViewById<MaterialButton>(R.id.btnDelete)
 
+        tgServerType.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (isChecked) {
+                wolSection.visibility = if (checkedId == R.id.btnTypeOmv) View.VISIBLE else View.GONE
+            }
+        }
+
         val existing = repo.server(intent.getStringExtra(EXTRA_SERVER_ID))
-        if (existing != null) {
-            isEditing = true
+        if (savedInstanceState != null) {
+            // M1: 旋转屏幕后恢复 serverId、类型与已编辑的账户列表
+            serverId = savedInstanceState.getString(STATE_SERVER_ID) ?: serverId
+            val type = ServerType.fromName(savedInstanceState.getString(STATE_TYPE))
+            toolbar.setTitle(if (existing != null) R.string.title_edit_server else R.string.title_new_server)
+            tgServerType.check(if (type == ServerType.OPENWRT) R.id.btnTypeOpenWrt else R.id.btnTypeOmv)
+            savedInstanceState.getString(STATE_ACCOUNTS)?.let { raw ->
+                try {
+                    val arr = JSONArray(raw)
+                    for (i in 0 until arr.length()) {
+                        val a = arr.getJSONObject(i)
+                        accounts.add(Account(a.getString("id"), a.getString("username"), a.getString("encPassword")))
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            if (existing != null) {
+                btnDelete.visibility = View.VISIBLE
+                btnDelete.setOnClickListener { confirmDeleteServer(existing) }
+            }
+        } else if (existing != null) {
             serverId = existing.id
             toolbar.setTitle(R.string.title_edit_server)
+            tgServerType.check(if (existing.type == ServerType.OPENWRT) R.id.btnTypeOpenWrt else R.id.btnTypeOmv)
             etName.setText(existing.name)
             etUrl.setText(existing.url)
             swTrustSelfSigned.isChecked = existing.trustSelfSigned
@@ -92,12 +148,32 @@ class ServerEditActivity : AppCompatActivity() {
             btnDelete.setOnClickListener { confirmDeleteServer(existing) }
         } else {
             toolbar.setTitle(R.string.title_new_server)
+            tgServerType.check(R.id.btnTypeOmv)
         }
+        wolSection.visibility = if (currentType() == ServerType.OMV) View.VISIBLE else View.GONE
 
-        btnAddAccount.setOnClickListener { showAccountDialog(null) }
+        btnAddAccount.setOnClickListener {
+            pendingSaveAfterAccount = false
+            showAccountDialog(null)
+        }
         btnSave.setOnClickListener { save() }
 
         renderAccounts()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_SERVER_ID, serverId)
+        outState.putString(STATE_TYPE, currentType().name)
+        val arr = JSONArray()
+        accounts.forEach { a ->
+            arr.put(JSONObject().apply {
+                put("id", a.id)
+                put("username", a.username)
+                put("encPassword", a.encPassword)
+            })
+        }
+        outState.putString(STATE_ACCOUNTS, arr.toString())
     }
 
     override fun onDestroy() {
@@ -201,15 +277,40 @@ class ServerEditActivity : AppCompatActivity() {
                     return@setOnClickListener
                 }
                 val id = existing?.id ?: ServerRepository.newId()
-                val enc = if (pass.isNotEmpty()) {
-                    CryptoManager.encrypt(pass, id)
-                } else {
-                    existing!!.encPassword
+                btnOk.isEnabled = false
+                btnTest.isEnabled = false
+                io.execute {
+                    val encResult = try {
+                        val enc = if (pass.isNotEmpty()) {
+                            CryptoManager.encrypt(pass, id)
+                        } else {
+                            existing!!.encPassword
+                        }
+                        Result.success(enc)
+                    } catch (e: Exception) {
+                        Result.failure(e)
+                    }
+                    runOnUiThread {
+                        if (!dialog.isShowing || isDestroyed) return@runOnUiThread
+                        btnOk.isEnabled = true
+                        btnTest.isEnabled = true
+                        encResult.fold(
+                            onSuccess = { enc ->
+                                val updated = Account(id = id, username = user, encPassword = enc)
+                                if (editIndex != null) accounts[editIndex] = updated else accounts.add(updated)
+                                renderAccounts()
+                                dialog.dismiss()
+                                if (pendingSaveAfterAccount) {
+                                    pendingSaveAfterAccount = false
+                                    save()
+                                }
+                            },
+                            onFailure = { err ->
+                                tilPass.error = err.localizedMessage ?: getString(R.string.decrypt_failed)
+                            }
+                        )
+                    }
                 }
-                val updated = Account(id = id, username = user, encPassword = enc)
-                if (editIndex != null) accounts[editIndex] = updated else accounts.add(updated)
-                renderAccounts()
-                dialog.dismiss()
             }
 
             btnTest.setOnClickListener {
@@ -227,35 +328,45 @@ class ServerEditActivity : AppCompatActivity() {
                     return@setOnClickListener
                 }
                 val typedPass = etPass.text?.toString().orEmpty()
-                val passwordToUse = when {
-                    typedPass.isNotEmpty() -> typedPass
-                    existing != null -> try {
-                        CryptoManager.decrypt(existing.encPassword, existing.id)
-                    } catch (e: Exception) {
-                        tvTest.visibility = View.VISIBLE
-                        tvTest.text = getString(R.string.decrypt_failed)
-                        return@setOnClickListener
-                    }
-                    else -> {
-                        tilPass.error = getString(R.string.err_password)
-                        return@setOnClickListener
-                    }
+                if (typedPass.isEmpty() && existing == null) {
+                    tilPass.error = getString(R.string.err_password)
+                    return@setOnClickListener
                 }
 
                 tvTest.visibility = View.VISIBLE
                 tvTest.text = getString(R.string.testing)
                 btnTest.isEnabled = false
+                val selectedType = currentType()
                 val probeServer = Server(
                     id = serverId,
                     name = etName.text?.toString()?.trim().orEmpty(),
                     url = normalized,
                     trustSelfSigned = swTrustSelfSigned.isChecked,
                     accounts = emptyList(),
+                    type = selectedType,
                 )
                 io.execute {
-                    val res = OmvAuth.login(probeServer, user, passwordToUse)
+                    val passwordToUse = when {
+                        typedPass.isNotEmpty() -> typedPass
+                        existing != null -> try {
+                            CryptoManager.decrypt(existing.encPassword, existing.id)
+                        } catch (_: Exception) {
+                            runOnUiThread {
+                                if (!dialog.isShowing || isDestroyed) return@runOnUiThread
+                                btnTest.isEnabled = true
+                                tvTest.text = getString(R.string.decrypt_failed)
+                            }
+                            return@execute
+                        }
+                        else -> return@execute
+                    }
+                    val res = if (selectedType == ServerType.OPENWRT) {
+                        OpenWrtAuth.testLogin(probeServer, user, passwordToUse)
+                    } else {
+                        OmvAuth.login(probeServer, user, passwordToUse)
+                    }
                     runOnUiThread {
-                        if (!dialog.isShowing) return@runOnUiThread
+                        if (!dialog.isShowing || isDestroyed) return@runOnUiThread
                         btnTest.isEnabled = true
                         tvTest.text = when (res) {
                             is OmvAuth.Result.Success -> getString(R.string.test_ok, res.username)
@@ -265,6 +376,7 @@ class ServerEditActivity : AppCompatActivity() {
                 }
             }
         }
+        dialog.setOnCancelListener { pendingSaveAfterAccount = false }
         dialog.show()
     }
 
@@ -280,12 +392,15 @@ class ServerEditActivity : AppCompatActivity() {
         }
         if (accounts.isEmpty()) {
             Toast.makeText(this, R.string.err_need_account, Toast.LENGTH_SHORT).show()
+            pendingSaveAfterAccount = true
             showAccountDialog(null)
             return
         }
 
-        val mac = etWolMac.text?.toString()?.trim().orEmpty()
-        val subnet = etWolSubnet.text?.toString()?.trim().orEmpty()
+        val selectedType = currentType()
+        val isOmv = selectedType == ServerType.OMV
+        val mac = if (isOmv) etWolMac.text?.toString()?.trim().orEmpty() else ""
+        val subnet = if (isOmv) etWolSubnet.text?.toString()?.trim().orEmpty() else ""
         val hasMac = mac.isNotEmpty()
         val hasSubnet = subnet.isNotEmpty()
 
@@ -305,6 +420,7 @@ class ServerEditActivity : AppCompatActivity() {
                 url = normalized,
                 trustSelfSigned = swTrustSelfSigned.isChecked,
                 accounts = accounts.toList(),
+                type = selectedType,
                 wolMac = mac,
                 wolSubnetMask = subnet,
             )
@@ -313,7 +429,7 @@ class ServerEditActivity : AppCompatActivity() {
         }
 
         // 只配置了远程唤醒的其中一项时，提醒用户远程唤醒信息不完整，询问是否继续
-        if (hasMac xor hasSubnet) {
+        if (isOmv && (hasMac xor hasSubnet)) {
             MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.wol_incomplete_title)
                 .setMessage(R.string.wol_incomplete_msg)
@@ -325,6 +441,9 @@ class ServerEditActivity : AppCompatActivity() {
 
         doSave()
     }
+
+    private fun currentType(): ServerType =
+        if (tgServerType.checkedButtonId == R.id.btnTypeOpenWrt) ServerType.OPENWRT else ServerType.OMV
 
     private fun confirmDeleteServer(s: Server) {
         MaterialAlertDialogBuilder(this)

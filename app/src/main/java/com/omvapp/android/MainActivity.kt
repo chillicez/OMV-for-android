@@ -51,6 +51,7 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -77,7 +78,10 @@ class MainActivity : AppCompatActivity() {
         private val BAD_FILENAME_REGEX = Regex("""[\\/:*?"<>|]""")
         private const val MAIN_JS_PATCH_VERSION = "v1"
         private const val MAX_DISK_CACHE_FILES = 3
+        private val ALLOWED_EXTERNAL_SCHEMES = setOf("http", "https", "mailto", "tel")
     }
+
+    private data class MainJsCache(val url: String, val bytes: ByteArray)
 
     private lateinit var swipeRefresh: SwipeRefreshLayout
     private lateinit var web: WebView
@@ -94,7 +98,17 @@ class MainActivity : AppCompatActivity() {
 
     private val repo by lazy { ServerRepository.get(this) }
     private val io = Executors.newSingleThreadExecutor()
+    private val dlExecutor = Executors.newSingleThreadExecutor()
     private val injectTemplate by lazy { assets.open("omv_inject.js").bufferedReader().use { it.readText() } }
+    private val openWrtInjectTemplate by lazy { assets.open("openwrt_inject.js").bufferedReader().use { it.readText() } }
+
+    private var openWrtLoginAttempts = 0
+    private var lastOpenWrtLoginMs = 0L
+    private var awaitingOpenWrtLogin = false
+    private var pendingOpenWrtRetry: Runnable? = null
+    private var cachedOpenWrtScript: String? = null
+    private var lastCookieFlushMs = 0L
+    @Volatile private var bridgeToken: String = ""
 
     private var server: Server? = null
     private var account: Account? = null
@@ -108,8 +122,8 @@ class MainActivity : AppCompatActivity() {
     private val reloginTimes = ArrayDeque<Long>()
     private var setupLaunched = false
     @Volatile private var canPullToRefresh = true
-    @Volatile private var cachedMainUrl: String? = null
-    @Volatile private var cachedMainBytes: ByteArray? = null
+    @Volatile private var mainJsCache: MainJsCache? = null
+    private val mainJsLock = Any()
     @Volatile private var webUserAgent: String = ""
     private val stopRefreshFallback = Runnable {
         if (!isDestroyed) swipeRefresh.isRefreshing = false
@@ -216,7 +230,7 @@ class MainActivity : AppCompatActivity() {
         }
         setupLaunched = false
         val (s, a) = cur
-        val key = listOf(s.id, s.url, s.trustSelfSigned, a.id, a.username, a.encPassword).joinToString("|")
+        val key = listOf(s.id, s.type.name, s.url, s.trustSelfSigned, a.id, a.username, a.encPassword).joinToString("|")
         if (key != loadedKey) {
             loadedKey = key
             server = s
@@ -241,8 +255,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         cancelPendingWake()
+        cancelPendingOpenWrtRetry()
         swipeRefresh.removeCallbacks(stopRefreshFallback)
         io.shutdownNow()
+        dlExecutor.shutdownNow()
         web.stopLoading()
         (web.parent as? ViewGroup)?.removeView(web)
         web.clearHistory()
@@ -279,6 +295,7 @@ class MainActivity : AppCompatActivity() {
                 // 快速过滤：99% 的静态/接口请求不是 .js，直接放行避免任何对象分配与正则匹配
                 if (!path.endsWith(".js")) return null
                 val s = server ?: return null
+                if (s.type != ServerType.OMV) return null
                 if ((url.scheme == "http" || url.scheme == "https") && originOf(url) == s.origin) {
                     if (MAIN_JS_REGEX.matches(path)) {
                         return loadPatchedMainJs(url.toString(), s)
@@ -291,22 +308,31 @@ class MainActivity : AppCompatActivity() {
                 val url = request.url
                 val s = server ?: return false
                 if (url.scheme == "http" || url.scheme == "https") {
-                    if (originOf(url) == s.origin) return false
+                    if (originOf(url) == s.origin) {
+                        if (s.type == ServerType.OPENWRT && url.path.orEmpty().trimEnd('/').endsWith("/logout")) {
+                            performOpenWrtLogout(url.toString(), s)
+                            return true
+                        }
+                        return false
+                    }
                 }
-                // 外部链接交给系统浏览器/其它应用
-                try {
-                    startActivity(Intent(Intent.ACTION_VIEW, url))
-                } catch (_: Exception) {
+                // M10: 仅放行安全外部 scheme，防止 intent:/file:/content: 触发任意组件
+                if (url.scheme?.lowercase() in ALLOWED_EXTERNAL_SCHEMES) {
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, url))
+                    } catch (_: Exception) {
+                    }
                 }
                 return true
             }
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                val s = server ?: return
+                if (s.type != ServerType.OMV) return
                 // 不支持 document-start 脚本的旧 WebView 的退路
                 if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-                    val s = server
                     val script = currentScript
-                    if (s != null && script != null && url != null && originOf(Uri.parse(url)) == s.origin) {
+                    if (script != null && url != null && originOf(Uri.parse(url)) == s.origin) {
                         view.evaluateJavascript(script, null)
                     }
                 }
@@ -328,11 +354,38 @@ class MainActivity : AppCompatActivity() {
                     swipeRefresh.removeCallbacks(stopRefreshFallback)
                     swipeRefresh.isRefreshing = false
                 }
-                checkRoute(url)
+                val s = server
+                if (s?.type == ServerType.OPENWRT) {
+                    if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) &&
+                        url != null && originOf(Uri.parse(url)) == s.origin
+                    ) {
+                        view.evaluateJavascript(cachedOpenWrtScript ?: buildOpenWrtScript(), null)
+                    }
+                } else {
+                    checkRoute(url)
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView,
+                request: WebResourceRequest,
+                errorResponse: WebResourceResponse
+            ) {
+                // H2: 仅在 OpenWrt 自动登录过程中收到主框架 403 时重试，避免误判已登录后的无权限页面
+                if (server?.type == ServerType.OPENWRT &&
+                    awaitingOpenWrtLogin &&
+                    request.isForMainFrame &&
+                    errorResponse.statusCode == 403
+                ) {
+                    performOpenWrtAutoLogin()
+                }
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
-                checkRoute(url)
+                // M4: 仅对 OMV 调用 checkRoute，避免 OpenWrt 误入 OMV 重登录路径
+                if (server?.type == ServerType.OMV) {
+                    checkRoute(url)
+                }
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -352,7 +405,7 @@ class MainActivity : AppCompatActivity() {
             @SuppressLint("WebViewClientOnReceivedSslError")
             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
                 val s = server
-                val host = Uri.parse(error.url).host
+                val host = Uri.parse(error.url).host?.lowercase()
                 if (s != null && s.trustSelfSigned && host != null && host == s.host) {
                     handler.proceed()
                 } else {
@@ -366,7 +419,7 @@ class MainActivity : AppCompatActivity() {
             override fun onProgressChanged(view: WebView, newProgress: Int) {
                 if (newProgress in 1..99) {
                     progress.visibility = View.VISIBLE
-                    progress.setProgressCompat(newProgress, true)
+                    progress.progress = newProgress
                 } else {
                     progress.visibility = View.GONE
                 }
@@ -408,9 +461,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun originOf(u: Uri): String {
-        val port = if (u.port != -1) ":${u.port}" else ""
-        return "${u.scheme}://${u.host}$port"
+    // H5: 复用统一的 origin 规范化实现（scheme/host 小写，剔除默认端口 80/443）
+    private fun originOf(u: Uri): String = ServerRepository.originOf(u)
+
+    /** M9: JSONObject.toString() 不会转义 U+2028/U+2029，注入 JS 前统一转义防止语法错误。 */
+    private fun escapeJsonForJs(json: String): String =
+        json.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+
+    private fun flushCookiesAsync(force: Boolean = false) {
+        val now = SystemClock.elapsedRealtime()
+        if (!force && now - lastCookieFlushMs < 10_000L) return
+        lastCookieFlushMs = now
+        io.execute { CookieManager.getInstance().flush() }
     }
 
     // ------------------------------------------------------------------ 登录
@@ -419,6 +481,10 @@ class MainActivity : AppCompatActivity() {
         cancelPendingWake()
         val s = server ?: return
         val a = account ?: return
+        if (s.type == ServerType.OPENWRT) {
+            loginOpenWrt(s, a)
+            return
+        }
         val ua = web.settings.userAgentString
         loggingIn = true
         val gen = ++loginGen
@@ -464,9 +530,10 @@ class MainActivity : AppCompatActivity() {
         var remaining = cookies.size
         cookies.forEach { c ->
             cm.setCookie(url, c) {
+                if (isDestroyed) return@setCookie
                 remaining--
                 if (remaining == 0) {
-                    cm.flush()
+                    flushCookiesAsync(force = true)
                     done()
                 }
             }
@@ -475,14 +542,18 @@ class MainActivity : AppCompatActivity() {
 
     /** 生成本次会话的注入脚本，并注册为 document-start 脚本（仅限当前服务器 origin）。 */
     private fun installSession(s: Server, a: Account, r: OmvAuth.Result.Success) {
+        val useLegacy = !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+        val tok = if (useLegacy) UUID.randomUUID().toString() else ""
+        bridgeToken = tok
         val cfg = JSONObject().apply {
             put("username", r.username)
             put("permissions", r.permissionsJson)
             put("token", UUID.randomUUID().toString())
             put("menuTitle", getString(R.string.switch_account))
             put("menuSubtitle", "${a.username} @ ${s.displayName}")
+            if (useLegacy) put("bridgeToken", tok)
         }
-        val script = injectTemplate.replace("__OMVAPP_CONFIG__", cfg.toString())
+        val script = injectTemplate.replace("__OMVAPP_CONFIG__", escapeJsonForJs(cfg.toString()))
         currentScript = script
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             scriptHandler?.remove()
@@ -506,15 +577,139 @@ class MainActivity : AppCompatActivity() {
         messageOrigin = origin
     }
 
-    /** 旧版 WebView 的退路：只接受来自当前服务器页面的消息。 */
+    /** 旧版 WebView 的退路：校验主框架 origin 与每次会话随机 token，防止跨源 iframe 调用。 */
     private inner class LegacyBridge {
         @JavascriptInterface
         fun postMessage(msg: String) {
             runOnUiThread {
                 val u = web.url ?: return@runOnUiThread
-                if (originOf(Uri.parse(u)) == server?.origin) onBridgeMessage(msg)
+                if (originOf(Uri.parse(u)) != server?.origin) return@runOnUiThread
+                val tok = bridgeToken
+                if (tok.isEmpty()) return@runOnUiThread
+                val prefix = "tok:$tok:"
+                if (!msg.startsWith(prefix)) return@runOnUiThread
+                onBridgeMessage(msg.removePrefix(prefix))
             }
         }
+    }
+
+    private fun buildOpenWrtScript(): String {
+        val useLegacy = !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+        val tok = if (useLegacy) bridgeToken else ""
+        val cfg = JSONObject().apply {
+            put("menuTitle", getString(R.string.switch_account))
+            if (useLegacy) put("bridgeToken", tok)
+        }
+        return openWrtInjectTemplate.replace("__OMVAPP_CONFIG__", escapeJsonForJs(cfg.toString()))
+    }
+
+    private fun cancelPendingOpenWrtRetry() {
+        pendingOpenWrtRetry?.let { root.removeCallbacks(it) }
+        pendingOpenWrtRetry = null
+    }
+
+    private fun loginOpenWrt(s: Server, a: Account) {
+        cancelPendingOpenWrtRetry()
+        // 移除可能残留的 OMV document-start 脚本，并注册 OpenWrt 的 document-start 脚本（M11）
+        scriptHandler?.remove()
+        scriptHandler = null
+        currentScript = null
+        val useLegacy = !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+        bridgeToken = if (useLegacy) UUID.randomUUID().toString() else ""
+        val script = buildOpenWrtScript()
+        cachedOpenWrtScript = script
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            scriptHandler = WebViewCompat.addDocumentStartJavaScript(web, script, setOf(s.origin))
+        }
+        setupMessageChannel(s.origin)
+
+        openWrtLoginAttempts = 0
+        lastOpenWrtLoginMs = 0L
+        awaitingOpenWrtLogin = true
+        loggingIn = true
+        val gen = ++loginGen
+        showLoading(getString(R.string.logging_in, s.displayName))
+        CookieManager.getInstance().removeAllCookies {
+            flushCookiesAsync(force = true)
+            runOnUiThread {
+                if (gen != loginGen || isDestroyed) return@runOnUiThread
+                loggingIn = false
+                performOpenWrtAutoLogin()
+            }
+        }
+    }
+
+    private fun performOpenWrtAutoLogin() {
+        val s = server ?: return
+        if (s.type != ServerType.OPENWRT) return
+        val a = account ?: return
+
+        // H1: 先检查最大重试次数，确保密码错误等场景一定会进入错误提示态
+        if (openWrtLoginAttempts >= 2) {
+            awaitingOpenWrtLogin = false
+            cancelPendingOpenWrtRetry()
+            showError(getString(R.string.login_failed, s.displayName), "用户名或密码错误")
+            return
+        }
+
+        // H1: 节流改为延迟重试，避免 1.5s 内重复触发被静默丢弃导致卡死
+        val now = System.currentTimeMillis()
+        val waitMs = 1500L - (now - lastOpenWrtLoginMs)
+        if (waitMs > 0) {
+            if (pendingOpenWrtRetry == null) {
+                val gen = loginGen
+                val r = Runnable {
+                    pendingOpenWrtRetry = null
+                    if (gen == loginGen && !isDestroyed && awaitingOpenWrtLogin) {
+                        performOpenWrtAutoLogin()
+                    }
+                }
+                pendingOpenWrtRetry = r
+                root.postDelayed(r, waitMs)
+            }
+            return
+        }
+
+        cancelPendingOpenWrtRetry()
+        awaitingOpenWrtLogin = true
+        lastOpenWrtLoginMs = now
+        openWrtLoginAttempts++
+        val gen = loginGen
+        io.execute {
+            val pw = try {
+                CryptoManager.decrypt(a.encPassword, a.id)
+            } catch (_: Exception) {
+                runOnUiThread {
+                    if (gen == loginGen && !isDestroyed) {
+                        awaitingOpenWrtLogin = false
+                        showError(getString(R.string.login_failed, s.displayName), getString(R.string.decrypt_failed))
+                    }
+                }
+                return@execute
+            }
+            val body = ("luci_username=" + URLEncoder.encode(a.username, "UTF-8") +
+                "&luci_password=" + URLEncoder.encode(pw, "UTF-8")).toByteArray(Charsets.UTF_8)
+            val loginUrl = s.url.trimEnd('/') + "/cgi-bin/luci"
+            runOnUiThread {
+                if (gen != loginGen || isDestroyed) return@runOnUiThread
+                waitingFirstPage = true
+                web.postUrl(loginUrl, body)
+            }
+        }
+    }
+
+    private fun performOpenWrtLogout(logoutUrl: String, s: Server) {
+        cancelPendingOpenWrtRetry()
+        awaitingOpenWrtLogin = false
+        val cookie = CookieManager.getInstance().getCookie(logoutUrl)
+        OpenWrtAuth.logoutAsync(logoutUrl, s.trustSelfSigned, cookie, webUserAgent)
+        userLoggedOut = true
+        web.stopLoading()
+        web.loadUrl("about:blank")
+        CookieManager.getInstance().removeAllCookies {
+            flushCookiesAsync(force = true)
+        }
+        showLoggedOut()
     }
 
     private fun onBridgeMessage(msg: String) {
@@ -522,6 +717,16 @@ class MainActivity : AppCompatActivity() {
             msg == "openSwitcher" -> showSwitcher()
             msg == "logout:user" -> userLoggedOut = true
             msg == "logout:auto" -> userLoggedOut = false
+            msg == "openwrt:login" -> if (!userLoggedOut) {
+                awaitingOpenWrtLogin = true
+                performOpenWrtAutoLogin()
+            }
+            msg == "openwrt:loggedIn" -> {
+                awaitingOpenWrtLogin = false
+                cancelPendingOpenWrtRetry()
+                openWrtLoginAttempts = 0
+                flushCookiesAsync(force = false)
+            }
             msg == "ptr:1" -> canPullToRefresh = true
             msg == "ptr:0" -> canPullToRefresh = false
             msg.startsWith("theme:") -> applyTheme(msg.removePrefix("theme:"))
@@ -535,59 +740,80 @@ class MainActivity : AppCompatActivity() {
      * 对 OMV 前端的 main.*.js 做最小补丁，仅分离侧边栏父级菜单的点击行为：
      *  - 点右侧 > 箭头：仅展开/收起子菜单，不导航、不收起侧边栏；
      *  - 点左侧文字：仅导航至对应主页面并收起侧边栏，不自动展开子菜单。
-     * 带内存 + 磁盘二级缓存及 gzip 传输，冷启动无需重复下载和正则处理 ~2.6MB 脚本。
-     * 若未匹配（例如未来版本结构变化），原样返回脚本内容，不影响正常使用。
+     * 带原子内存 + 磁盘二级缓存、HTTP/Content-Type 校验与 gzip 传输。
      */
     private fun loadPatchedMainJs(urlStr: String, s: Server): WebResourceResponse? {
-        var conn: HttpURLConnection? = null
-        return try {
-            val bytes = when {
-                cachedMainUrl == urlStr && cachedMainBytes != null -> cachedMainBytes!!
-                else -> {
-                    val diskFile = mainJsCacheFile(urlStr)
-                    val loaded = if (diskFile.isFile && diskFile.length() > 0L) {
-                        diskFile.readBytes()
-                    } else {
-                        conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                            if (this is HttpsURLConnection && s.trustSelfSigned) {
-                                sslSocketFactory = OmvAuth.trustAllFactory
-                                hostnameVerifier = OmvAuth.trustAllHostnameVerifier
-                            }
-                            connectTimeout = 10_000
-                            readTimeout = 20_000
-                            setRequestProperty("Accept-Encoding", "gzip")
-                            if (webUserAgent.isNotBlank()) setRequestProperty("User-Agent", webUserAgent)
-                            CookieManager.getInstance().getCookie(urlStr)?.let { setRequestProperty("Cookie", it) }
+        mainJsCache?.let { if (it.url == urlStr) return WebResourceResponse("application/javascript", "utf-8", ByteArrayInputStream(it.bytes)) }
+        synchronized(mainJsLock) {
+            mainJsCache?.let { if (it.url == urlStr) return WebResourceResponse("application/javascript", "utf-8", ByteArrayInputStream(it.bytes)) }
+            var conn: HttpURLConnection? = null
+            return try {
+                val diskFile = mainJsCacheFile(urlStr)
+                val loaded = if (isValidCachedJs(diskFile)) {
+                    diskFile.readBytes()
+                } else {
+                    if (diskFile.exists()) diskFile.delete()
+                    conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                        if (this is HttpsURLConnection && s.trustSelfSigned) {
+                            sslSocketFactory = OmvAuth.trustAllFactory
+                            hostnameVerifier = OmvAuth.trustAllHostnameVerifier
                         }
-                        val rawStream = if ("gzip".equals(conn.contentEncoding, ignoreCase = true)) {
-                            GZIPInputStream(conn.inputStream)
-                        } else {
-                            conn.inputStream
-                        }
-                        val raw = rawStream.use { it.readBytes() }.toString(Charsets.UTF_8)
-
-                        var patched = raw.replace(
-                            ON_CLICK_PATCH_REGEX,
-                            """onClick($1){window.__omvClickArrow?$1.children&&$1.children.length>0&&($1.expanded=!$1.expanded):$1.url&&this.router.navigate([$1.url])}"""
-                        )
-                        patched = patched.replace(
-                            "this.item.active=!1,this.item.expanded=this.matchesUrl(",
-                            "this.item.active=!1,this.item.expanded=window.__omvClickText?!1:this.matchesUrl("
-                        )
-                        patched.toByteArray(Charsets.UTF_8).also { out ->
-                            writeMainJsDiskCache(diskFile, out)
-                        }
+                        connectTimeout = 10_000
+                        readTimeout = 20_000
+                        instanceFollowRedirects = false
+                        setRequestProperty("Accept-Encoding", "gzip")
+                        if (webUserAgent.isNotBlank()) setRequestProperty("User-Agent", webUserAgent)
+                        CookieManager.getInstance().getCookie(urlStr)?.let { setRequestProperty("Cookie", it) }
                     }
-                    cachedMainUrl = urlStr
-                    cachedMainBytes = loaded
-                    loaded
+                    // H3: 校验响应码、Content-Type 与内容起始字符，防止 HTML/错误页投毒永久缓存
+                    val code = conn.responseCode
+                    val contentType = conn.contentType.orEmpty().lowercase()
+                    if (code != 200 || !contentType.contains("javascript")) {
+                        return null
+                    }
+                    val rawStream = if ("gzip".equals(conn.contentEncoding, ignoreCase = true)) {
+                        GZIPInputStream(conn.inputStream)
+                    } else {
+                        conn.inputStream
+                    }
+                    val raw = rawStream.use { it.readBytes() }.toString(Charsets.UTF_8)
+                    val trimmed = raw.trimStart()
+                    if (trimmed.isEmpty() || trimmed.startsWith("<")) {
+                        return null
+                    }
+
+                    var patched = raw.replace(
+                        ON_CLICK_PATCH_REGEX,
+                        """onClick($1){window.__omvClickArrow?$1.children&&$1.children.length>0&&($1.expanded=!$1.expanded):$1.url&&this.router.navigate([$1.url])}"""
+                    )
+                    patched = patched.replace(
+                        "this.item.active=!1,this.item.expanded=this.matchesUrl(",
+                        "this.item.active=!1,this.item.expanded=window.__omvClickText?!1:this.matchesUrl("
+                    )
+                    patched.toByteArray(Charsets.UTF_8).also { out ->
+                        writeMainJsDiskCache(diskFile, out)
+                    }
                 }
+                mainJsCache = MainJsCache(urlStr, loaded)
+                WebResourceResponse("application/javascript", "utf-8", ByteArrayInputStream(loaded))
+            } catch (_: Exception) {
+                null
+            } finally {
+                conn?.disconnect()
             }
-            WebResourceResponse("application/javascript", "utf-8", ByteArrayInputStream(bytes))
+        }
+    }
+
+    private fun isValidCachedJs(file: File): Boolean {
+        if (!file.isFile || file.length() == 0L) return false
+        return try {
+            val head = ByteArray(16)
+            val n = file.inputStream().use { it.read(head) }
+            if (n <= 0) return false
+            val s = String(head, 0, n, Charsets.UTF_8).trimStart()
+            s.isNotEmpty() && !s.startsWith("<")
         } catch (_: Exception) {
-            null
-        } finally {
-            conn?.disconnect()
+            false
         }
     }
 
@@ -603,9 +829,12 @@ class MainActivity : AppCompatActivity() {
         try {
             val dir = target.parentFile ?: return
             if (!dir.exists()) dir.mkdirs()
-            val tmp = File(dir, "${target.name}.tmp")
+            val tmp = File(dir, "${target.name}.${UUID.randomUUID()}.tmp")
             tmp.writeBytes(data)
-            tmp.renameTo(target)
+            if (!tmp.renameTo(target)) {
+                tmp.delete()
+                return
+            }
             // 仅保留最近 3 份缓存，防止长期积累占用空间
             val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".js") } ?: return
             if (files.size > MAX_DISK_CACHE_FILES) {
@@ -808,7 +1037,7 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------------------------ blob 下载
 
     private fun saveDownload(json: String) {
-        io.execute {
+        dlExecutor.execute {
             val msg = try {
                 val o = JSONObject(json)
                 val name = o.optString("name", "download").replace(BAD_FILENAME_REGEX, "_").ifBlank { "download" }
@@ -823,7 +1052,9 @@ class MainActivity : AppCompatActivity() {
                     }
                     val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                         ?: throw IllegalStateException("MediaStore insert failed")
-                    contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    val out = contentResolver.openOutputStream(uri)
+                        ?: throw IllegalStateException("Failed to open output stream")
+                    out.use { it.write(bytes) }
                     "${Environment.DIRECTORY_DOWNLOADS}/OMV/$name"
                 } else {
                     val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir

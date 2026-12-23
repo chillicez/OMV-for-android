@@ -81,7 +81,8 @@ object WolSender {
 
     /**
      * 向广播地址发送指定数量的魔术唤醒包。
-     * 默认：5 个包，端口 9，TTL 64，间隔 1ms。
+     * 默认：5 个包，端口 9，间隔 1ms。
+     * 注：Android 上 IPv4 单播/广播包 TTL 由系统协议栈控制，MulticastSocket.timeToLive 仅作用于组播包。
      */
     fun sendMagicPackets(
         host: String,
@@ -96,16 +97,7 @@ object WolSender {
         val payload = buildMagicPacket(mac)
         val packet = DatagramPacket(payload, payload.size, broadcastAddr, port)
 
-        val socket: DatagramSocket = try {
-            MulticastSocket().apply {
-                broadcast = true
-                timeToLive = ttl
-            }
-        } catch (_: Exception) {
-            DatagramSocket().apply { broadcast = true }
-        }
-
-        socket.use { s ->
+        DatagramSocket().apply { broadcast = true }.use { s ->
             for (i in 0 until count) {
                 s.send(packet)
                 if (i < count - 1 && intervalMs > 0) {

@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## v0.5.0 (2026-12-23)
+- **新增 OpenWrt（Argon 主题）支持**：
+  - 服务器配置页新增服务器类型切换（`OMV` / `OpenWrt`），仅 `OMV` 显示远程唤醒（WoL）配置项，并支持 OpenWrt LuCI 测试登录。
+  - 移植 OpenWrt Argon 主题侧边栏注入样式与底部固定“切换服务器 / 账户”入口，切换面板支持直接点击服务器名称快速切换。
+  - 支持 OpenWrt 自动登录、会话过期/登出处理与内部滚动容器下拉刷新防误触。
+- **全面代码审计修复与稳定性优化**：
+  - 修复 OpenWrt 自动登录节流与 403 误判问题，改用 `document-start` 注入并节流 `MutationObserver`。
+  - 增加 `main.*.js` 缓存响应校验与原子/防竞争写入；旧版 WebView `LegacyBridge` 增加随机 token 校验；统一 URL 与 origin 规范化。
+  - 修复编辑页旋转屏幕丢失账户列表与软键盘遮挡问题；将 `CookieManager.flush()` 与 Keystore 加解密移至后台线程；增强配置解析容错、下载空流检查及外部 scheme 白名单。
+- **Added OpenWrt (Argon theme) Support & Security/Stability Fixes**:
+  - Added `OMV` / `OpenWrt` server type selector (WoL options shown only for OMV) with LuCI login testing, Argon sidebar footer injection, one-tap server switching, and inner scroll-container pull-to-refresh detection.
+  - Addressed audit findings: fixed OpenWrt auto-login retry throttling and 403 misdetection, added `document-start` injection with debounced `MutationObserver`, validated and locked `main.*.js` caching, secured `LegacyBridge` with per-session tokens, normalized URL/origin matching, preserved accounts on rotation, added IME insets, moved IO/Keystore work off the main thread, and hardened config parsing, download error handling, and external URL scheme allowlisting.
+
 ## v0.4.1 (2026-12-15)
 - **openmediavault 8.9.0-1 WebUI 适配**（浅色侧边栏配色与搜索框自动聚焦优化），并优化远程唤醒倒计时显示。
 - **Adapted for openmediavault 8.9.0-1 WebUI** (light sidebar styling & search input autofocus fix), and added per-second countdown for Wake-on-LAN waiting.

@@ -46,18 +46,30 @@ object AccountSwitcher {
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                     .apply { topMargin = dp(8); bottomMargin = dp(8) }
             })
-            list.addView(TextView(ctx).apply {
-                text = s.displayName
+            val isCurrentServer = cur != null && cur.first.id == s.id
+            val serverHeader = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(24), dp(8), dp(24), dp(4))
+                if (s.accounts.isNotEmpty() && !isCurrentServer) {
+                    setBackgroundResource(ripple)
+                    isClickable = true
+                    setOnClickListener {
+                        dialog.dismiss()
+                        onSelect(s, s.accounts.first())
+                    }
+                }
+            }
+            serverHeader.addView(TextView(ctx).apply {
+                text = "${s.displayName}  [${s.type.label}]"
                 setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_TitleSmall)
                 setTextColor(primary)
-                setPadding(dp(24), dp(8), dp(24), 0)
             })
-            list.addView(TextView(ctx).apply {
+            serverHeader.addView(TextView(ctx).apply {
                 text = s.url
                 setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall)
                 alpha = 0.7f
-                setPadding(dp(24), 0, dp(24), dp(4))
             })
+            list.addView(serverHeader)
             if (s.accounts.isEmpty()) {
                 list.addView(TextView(ctx).apply {
                     text = ctx.getString(R.string.no_accounts)

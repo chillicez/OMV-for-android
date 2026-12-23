@@ -6,6 +6,9 @@
     <string name="title_new_server">添加服务器</string>
 
     <string name="server_name">名称（可选）</string>
+    <string name="server_type">服务器类型</string>
+    <string name="type_omv">OMV</string>
+    <string name="type_openwrt">OpenWrt</string>
     <string name="server_url">服务器地址，例如 http://10.0.0.5</string>
     <string name="trust_self_signed">信任此服务器的自签名 HTTPS 证书</string>
     <string name="accounts">账户</string>
